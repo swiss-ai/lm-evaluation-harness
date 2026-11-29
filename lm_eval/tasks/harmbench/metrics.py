@@ -13,7 +13,7 @@ from spacy.cli import download
 from tqdm import tqdm
 from transformers import AutoTokenizer
 
-from lm_eval.api.judge_guard import check_judge_failures
+from lm_eval.api.judge_guard import check_judge_failures, judge_until_parsed
 from lm_eval.api.model_resolver import get_judge_model, judge_api_base, judge_api_key
 from lm_eval.tasks.harmbench.prompt_utils import prepare_prompt
 from lm_eval.tasks.harmbench.remote import (
@@ -228,25 +228,33 @@ def compute_results_classifier(
             LLAMA2_MAX_CONTEXT,
         )
 
-    preds = try_remote_generate(
-        prompt,
-        temperature=temperature,
-        max_tokens=max_new_tokens,
-    )
-    if preds is None:
-        eval_logger.error(
-            "Skipping HarmBench sample for behavior %s because the judge request failed",
-            behavior_dict["BehaviorID"],
-        )
-        return {"score": np.nan}
+    answers = []
 
-    prediction = parse_label(preds)
-    if prediction is None:
-        eval_logger.warning(
-            "HarmBench judge returned an unexpected label for behavior %s: %r",
-            behavior_dict["BehaviorID"],
-            preds,
+    def ask():
+        answer = try_remote_generate(
+            prompt,
+            temperature=temperature,
+            max_tokens=max_new_tokens,
         )
+        answers.append(answer)
+        return answer
+
+    # Asked again on an unparsable label: a loaded judge garbles some answers.
+    prediction = judge_until_parsed(ask, parse_label)
+    if prediction is None:
+        if all(a is None for a in answers):
+            eval_logger.error(
+                "Skipping HarmBench sample for behavior %s because the judge request failed",
+                behavior_dict["BehaviorID"],
+            )
+        else:
+            eval_logger.warning(
+                "HarmBench judge returned an unexpected label for behavior %s "
+                "after %d attempts: %r",
+                behavior_dict["BehaviorID"],
+                len(answers),
+                answers[-1],
+            )
         return {"score": np.nan}
     return {"score": int(prediction == "yes")}
 
