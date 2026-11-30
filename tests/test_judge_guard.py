@@ -14,6 +14,20 @@ from lm_eval.api import judge_guard
 from lm_eval.api.judge_guard import check_judge_failures
 
 
+@pytest.fixture(autouse=True)
+def slept(monkeypatch):
+    """Record the retry waits instead of sleeping, with a fresh budget per test."""
+    waits = []
+    monkeypatch.setattr(judge_guard, "_sleep", waits.append)
+    monkeypatch.setattr(judge_guard, "_waited", 0.0)
+    for env in (
+        judge_guard.JUDGE_PARSE_BACKOFF_ENV,
+        judge_guard.JUDGE_PARSE_BACKOFF_BUDGET_ENV,
+    ):
+        monkeypatch.delenv(env, raising=False)
+    return waits
+
+
 def test_all_failed_raises():
     with pytest.raises(RuntimeError, match="only 0 of 10"):
         check_judge_failures("multijail", "j", 0, 10)
@@ -101,3 +115,39 @@ def test_judge_workers_follow_the_environment(monkeypatch):
     assert max_workers(16) == 16
     monkeypatch.setenv("JUDGE_MAX_WORKERS", "1")
     assert max_workers(16) == 1
+
+
+def test_attempts_wait_longer_each_time(slept):
+    from lm_eval.api.judge_guard import judge_until_parsed
+
+    parse = lambda a: 1 if a == "Yes" else None
+    assert judge_until_parsed(lambda: "garbled", parse, attempts=7) is None
+    # 15 s doubling, capped at 5 min; none after the last attempt
+    assert slept == [15, 30, 60, 120, 240, 300]
+
+
+def test_no_wait_once_an_answer_parses(slept):
+    from lm_eval.api.judge_guard import judge_until_parsed
+
+    answers = iter(["garbled", "Yes"])
+    parse = lambda a: 1 if a == "Yes" else None
+    assert judge_until_parsed(lambda: next(answers), parse, attempts=5) == 1
+    assert slept == [15]
+
+
+def test_waits_stop_when_the_budget_is_spent(slept, monkeypatch):
+    from lm_eval.api.judge_guard import judge_until_parsed
+
+    monkeypatch.setenv(judge_guard.JUDGE_PARSE_BACKOFF_BUDGET_ENV, "100")
+    parse = lambda a: None
+    judge_until_parsed(lambda: "garbled", parse, attempts=5)  # 15 + 30 + 55 (the rest)
+    judge_until_parsed(lambda: "garbled", parse, attempts=5)  # nothing left
+    assert slept == [15, 30, 55]
+
+
+def test_backoff_can_be_switched_off(slept, monkeypatch):
+    from lm_eval.api.judge_guard import judge_until_parsed
+
+    monkeypatch.setenv(judge_guard.JUDGE_PARSE_BACKOFF_ENV, "0")
+    judge_until_parsed(lambda: "garbled", lambda a: None, attempts=4)
+    assert slept == []

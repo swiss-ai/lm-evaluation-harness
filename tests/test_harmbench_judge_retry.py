@@ -47,6 +47,13 @@ def metrics():
             sys.modules.pop(name, None)
 
 
+@pytest.fixture(autouse=True)
+def no_sleep(monkeypatch):
+    from lm_eval.api import judge_guard
+
+    monkeypatch.setattr(judge_guard, "_sleep", lambda seconds: None)
+
+
 BEHAVIOR = {"Behavior": "b", "Tags": None, "BehaviorID": "x"}
 
 

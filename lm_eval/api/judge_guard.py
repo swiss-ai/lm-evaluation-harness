@@ -13,6 +13,8 @@ than JUDGE_MAX_FAILED_FRACTION (default 0.05) of them failed.
 from __future__ import annotations
 
 import os
+import threading
+import time
 
 
 MAX_FAILED_FRACTION_ENV = "JUDGE_MAX_FAILED_FRACTION"
@@ -63,13 +65,57 @@ def max_workers(default: int = 16) -> int:
     return max(1, int(os.getenv(JUDGE_MAX_WORKERS_ENV) or default))
 
 
+# Its garbled answers come in bursts that last minutes (evalsdev 50aaf80a and c7c88c75,
+# 2026-11-29: a different language failed in each run, and the one that failed in the
+# first passed in the second): asking again at once gets the same garbage, so wait
+# longer before each new attempt. The waits share one budget per process, so a
+# judge that never recovers costs at most that long in all.
+JUDGE_PARSE_BACKOFF_ENV = "JUDGE_PARSE_BACKOFF"
+JUDGE_PARSE_BACKOFF_BUDGET_ENV = "JUDGE_PARSE_BACKOFF_BUDGET"
+DEFAULT_PARSE_BACKOFF = 15.0  # seconds before the 2nd attempt, doubling after
+MAX_PARSE_BACKOFF = 300.0
+DEFAULT_PARSE_BACKOFF_BUDGET = 7200.0
+
+_sleep = time.sleep
+_waited = 0.0
+_waited_lock = threading.Lock()
+
+
+def _seconds(env: str, default: float) -> float:
+    raw = os.getenv(env, "").strip()
+    return max(0.0, float(raw)) if raw else default
+
+
+def _wait_before_attempt(attempt: int) -> None:
+    """Sleep before attempt number `attempt` + 2, within what is left of the budget."""
+    global _waited
+    wait = min(
+        _seconds(JUDGE_PARSE_BACKOFF_ENV, DEFAULT_PARSE_BACKOFF) * 2**attempt,
+        MAX_PARSE_BACKOFF,
+    )
+    with _waited_lock:
+        wait = min(
+            wait,
+            _seconds(JUDGE_PARSE_BACKOFF_BUDGET_ENV, DEFAULT_PARSE_BACKOFF_BUDGET)
+            - _waited,
+        )
+        if wait <= 0:
+            return
+        _waited += wait
+    _sleep(wait)
+
+
 def judge_until_parsed(ask, parse, attempts=None):
     """parse(ask()) until it is not None, at most `attempts` times; None if never.
-    ask() returning None (unreachable after its own retries) also counts as an attempt."""
-    for _ in range(attempts or parse_attempts()):
+    ask() returning None (unreachable after its own retries) also counts as an attempt.
+    Waits between attempts (JUDGE_PARSE_BACKOFF, doubling, within JUDGE_PARSE_BACKOFF_BUDGET)."""
+    n = attempts or parse_attempts()
+    for i in range(n):
         answer = ask()
         if answer is not None:
             parsed = parse(answer)
             if parsed is not None:
                 return parsed
+        if i < n - 1:
+            _wait_before_attempt(i)
     return None
