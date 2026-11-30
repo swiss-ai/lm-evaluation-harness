@@ -16,9 +16,10 @@ def _stub(name, **attrs):
 
 
 @pytest.fixture
-def metrics():
+def metrics(monkeypatch):
     # metrics.py loads spaCy, a tokenizer and the HF datasets at import; none is needed
-    # to test the judging loop, so stand in for whichever is not installed.
+    # to test the judging loop. Stand in for whichever is not installed, and where one
+    # is (CI), replace what metrics.py calls so nothing is downloaded.
     stubs = {}
     for name, attrs in {
         "spacy": {"load": lambda _name: MagicMock()},
@@ -30,9 +31,12 @@ def metrics():
         "tqdm": {"tqdm": lambda x, **_: x},
     }.items():
         try:
-            importlib.import_module(name)
+            real = importlib.import_module(name)
         except ImportError:
             stubs[name] = _stub(name, **attrs)
+            continue
+        for key, value in attrs.items():
+            monkeypatch.setattr(real, key, value)
     # Only the stand-ins are put in and taken out again: restoring all of sys.modules
     # would drop numpy, which cannot be imported twice in one process.
     sys.modules.update(stubs)
