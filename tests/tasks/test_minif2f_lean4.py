@@ -1,0 +1,390 @@
+"""Unit tests for the self-contained miniF2F Lean 4 evaluation task."""
+
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import io
+import json
+import math
+import sys
+import types
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+import pytest
+import yaml
+
+
+TASK_DIR = (
+    Path(__file__).resolve().parents[2] / "lm_eval" / "tasks" / "minif2f_lean4"
+)
+DATA_FILE = TASK_DIR / "data" / "minif2f_corrected_v434.jsonl"
+SHA_FILE = TASK_DIR / "data" / "SHA256SUMS"
+
+
+def _load_task_modules():
+    try:
+        from lm_eval.tasks.minif2f_lean4 import (
+            utils as _utils,
+            verifier as _verifier,
+        )
+
+        return _utils, _verifier
+    except ModuleNotFoundError:
+        pkg_name = "_minif2f_lean4_standalone"
+        pkg = types.ModuleType(pkg_name)
+        pkg.__path__ = [str(TASK_DIR)]
+        sys.modules[pkg_name] = pkg
+
+        def _load_sub(name: str):
+            spec = importlib.util.spec_from_file_location(
+                f"{pkg_name}.{name}", TASK_DIR / f"{name}.py"
+            )
+            assert spec is not None and spec.loader is not None
+            mod = importlib.util.module_from_spec(spec)
+            sys.modules[f"{pkg_name}.{name}"] = mod
+            spec.loader.exec_module(mod)
+            return mod
+
+        _verifier = _load_sub("verifier")
+        _utils = _load_sub("utils")
+        return _utils, _verifier
+
+
+utils, verifier_mod = _load_task_modules()
+KiminaServerError = verifier_mod.KiminaServerError
+KiminaVerifier = verifier_mod.KiminaVerifier
+SampleVerdict = verifier_mod.SampleVerdict
+build_proof_gym_compat = verifier_mod.build_proof_gym_compat
+build_proof_strict = verifier_mod.build_proof_strict
+check_axioms_output = verifier_mod.check_axioms_output
+estimate_pass_at_k = verifier_mod.estimate_pass_at_k
+evaluate_kimina_response_gym_compat = verifier_mod.evaluate_kimina_response_gym_compat
+evaluate_kimina_response_strict = verifier_mod.evaluate_kimina_response_strict
+find_forbidden_construct = verifier_mod.find_forbidden_construct
+
+
+def _sample_doc() -> dict:
+    return {
+        "name": "demo_thm",
+        "split": "test",
+        "header": "import Mathlib\nopen Classical\n\n",
+        "informal_prefix": "/-- Prove 1 + 1 = 2. -/\n",
+        "formal_statement": "theorem demo_thm : 1 + 1 = 2 := by\n",
+        "prompt": "Complete the following Lean 4 code:\n```lean4\ntheorem demo_thm : 1 + 1 = 2 := by\n  sorry\n```",
+    }
+
+
+def test_bundled_dataset_integrity_and_sha256():
+    assert DATA_FILE.is_file()
+    expected_sha = SHA_FILE.read_text(encoding="utf-8").split()[0]
+    actual_sha = hashlib.sha256(DATA_FILE.read_bytes()).hexdigest()
+    assert actual_sha == expected_sha
+
+    rows = [
+        json.loads(line)
+        for line in DATA_FILE.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    assert len(rows) == 486
+    valid = [r for r in rows if r["split"] == "valid"]
+    test = [r for r in rows if r["split"] == "test"]
+    assert len(valid) == 244
+    assert len(test) == 242
+    assert len({(r["split"], r["name"]) for r in rows}) == 486
+    for r in rows:
+        assert r["formal_statement"].strip() in r["prompt"]
+        assert r["informal_prefix"].strip() in r["prompt"]
+
+
+class _TaskYamlLoader(yaml.SafeLoader):
+    pass
+
+
+_TaskYamlLoader.add_constructor(
+    "!function", lambda loader, node: f"!function {loader.construct_scalar(node)}"
+)
+
+
+def test_yaml_configs_defaults():
+    base = yaml.load(
+        (TASK_DIR / "_minif2f_lean4_base.yaml").read_text(encoding="utf-8"),
+        Loader=_TaskYamlLoader,  # noqa: S506
+    )
+    assert base["repeats"] == 32
+    assert base["generation_kwargs"]["temperature"] == 1.0
+    assert base["generation_kwargs"]["top_p"] == 1.0
+    assert base["generation_kwargs"]["max_gen_toks"] == 16000
+    assert base["generation_kwargs"]["do_sample"] is True
+    metric_names = [m["metric"] for m in base["metric_list"]]
+    for k in (1, 2, 4, 8, 16, 32):
+        assert f"pass_at_{k}" in metric_names
+        assert f"pass_at_{k}_gym_compat" in metric_names
+    assert "sample_success" in metric_names
+    assert "sample_success_gym_compat" in metric_names
+
+    group = yaml.safe_load(
+        (TASK_DIR / "minif2f_lean4.yaml").read_text(encoding="utf-8")
+    )
+    assert group["group"] == "minif2f_lean4"
+    assert set(group["task"]) == {"minif2f_lean4_test", "minif2f_lean4_valid"}
+
+
+def test_estimate_pass_at_k():
+    assert estimate_pass_at_k(32, 0, 1) == 0.0
+    assert estimate_pass_at_k(32, 0, 32) == 0.0
+    assert estimate_pass_at_k(32, 32, 1) == 1.0
+    assert math.isclose(estimate_pass_at_k(32, 1, 1), 1.0 / 32.0)
+    assert estimate_pass_at_k(32, 1, 32) == 1.0
+    assert math.isclose(
+        estimate_pass_at_k(32, 4, 8), 1.0 - math.comb(28, 8) / math.comb(32, 8)
+    )
+
+
+def test_strict_vs_gym_compat_proof_extraction():
+    header = "import Mathlib\n"
+    stmt = "theorem foo (x : Nat) : let y := x + 1; y = x + 1 := by\n"
+    gen = (
+        "Plan.\n"
+        "```lean4\n"
+        "lemma helper : True := trivial\n"
+        "theorem foo (x : Nat) : let y := x + 1; y = x + 1 := by\n"
+        "  rfl\n"
+        "```\n"
+    )
+    strict_code, forbidden = build_proof_strict(gen, header, stmt)
+    compat_code = build_proof_gym_compat(gen, header, stmt)
+
+    assert forbidden is None
+    assert "lemma helper : True := trivial" in strict_code
+    assert strict_code.endswith("  rfl")
+    # Legacy extractor splits at `let y :=` and drops helper lemmas.
+    assert "lemma helper" not in compat_code
+    assert "x + 1; y = x + 1 := by" in compat_code
+
+
+def test_forbidden_construct_detection_ignores_comments():
+    assert find_forbidden_construct("  native_decide\n") == "native_decide"
+    assert find_forbidden_construct("axiom cheat : False\n") == "axiom"
+    assert find_forbidden_construct("  exact sorryAx _ false\n") == "sorryAx"
+    assert find_forbidden_construct("@[extern \"c\"] def f := 0\n") is not None
+    assert (
+        find_forbidden_construct("-- native_decide\n/- axiom bad : False -/\n  rfl\n")
+        is None
+    )
+
+
+def test_sorry_truncation_and_info_false_positive():
+    # 1) Verbose info output pushes `sorry` past 1,000 chars:
+    #    gym_compat misses it (reward 1), strict catches it (reward 0).
+    verbose_sorry = {
+        "response": {
+            "env": 1,
+            "sorries": [{"pos": {"line": 10, "column": 2}}],
+            "messages": [
+                {"severity": "info", "data": "x" * 1200},
+                {"severity": "warning", "data": "declaration uses 'sorry'"},
+            ],
+        }
+    }
+    assert evaluate_kimina_response_gym_compat(verbose_sorry) == (True, "completed")
+    assert evaluate_kimina_response_strict(verbose_sorry) == (False, "has_sorry")
+
+    # 2) Valid proof printing "sorry" in an info message:
+    #    gym_compat falsely fails it, strict accepts it.
+    info_sorry = {
+        "response": {
+            "env": 1,
+            "sorries": [],
+            "messages": [{"severity": "info", "data": "trace: not using sorry"}],
+        }
+    }
+    assert evaluate_kimina_response_gym_compat(info_sorry) == (False, "has_sorry")
+    assert evaluate_kimina_response_strict(info_sorry) == (True, "completed")
+
+    # 3) Missing `env` in response: strict rejects it.
+    missing_env = {"response": {"messages": []}}
+    assert evaluate_kimina_response_strict(missing_env) == (False, "error")
+
+
+def test_check_axioms_output():
+    header = "import Mathlib\nopen Classical\n"
+    ok_res = {
+        "response": {
+            "env": 1,
+            "messages": [
+                {
+                    "severity": "info",
+                    "data": "'demo_thm' depends on axioms: [propext, choice, Quot.sound]",
+                }
+            ],
+        }
+    }
+    assert check_axioms_output(ok_res, "demo_thm", header) == (
+        True,
+        "proved",
+        ("propext", "Classical.choice", "Quot.sound"),
+    )
+
+    no_ax_res = {
+        "response": {
+            "env": 1,
+            "messages": [
+                {
+                    "severity": "info",
+                    "data": "'demo_thm' does not depend on any axioms",
+                }
+            ],
+        }
+    }
+    assert check_axioms_output(no_ax_res, "demo_thm", header) == (True, "proved", ())
+
+    bad_ax_res = {
+        "response": {
+            "env": 1,
+            "messages": [
+                {
+                    "severity": "info",
+                    "data": "'demo_thm' depends on axioms: [propext, Lean.ofReduceBool]",
+                }
+            ],
+        }
+    }
+    ok, status, axioms = check_axioms_output(bad_ax_res, "demo_thm", header)
+    assert ok is False
+    assert status == "disallowed_axioms"
+    assert "Lean.ofReduceBool" in axioms
+
+
+class _FakeHTTPResponse:
+    def __init__(self, payload: dict):
+        self._body = json.dumps(payload).encode("utf-8")
+
+    def read(self) -> bytes:
+        return self._body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        return False
+
+
+def test_end_to_end_process_results_with_mock_kimina(monkeypatch, tmp_path):
+    """End-to-end dual scoring + transient 499 retry + verdicts log."""
+    transient_fail = {"count": 0}
+    seen_auth: list[str | None] = []
+
+    def fake_urlopen(req, timeout=None):
+        del timeout
+        seen_auth.append(req.get_header("Authorization"))
+        payload = json.loads(req.data.decode("utf-8"))
+        code = payload["snippets"][0]["code"]
+
+        # Inject one transient HTTP 499 to verify retry logic.
+        if transient_fail["count"] == 0:
+            transient_fail["count"] += 1
+            raise urllib.error.HTTPError(
+                req.full_url, 499, "Client Closed Request", {}, io.BytesIO(b"")
+            )
+
+        if "#print axioms" in code:
+            msg = "'demo_thm' depends on axioms: [propext, choice, Quot.sound]"
+            resp = {
+                "results": [
+                    {
+                        "response": {
+                            "env": 1,
+                            "messages": [{"severity": "info", "data": msg}],
+                        }
+                    }
+                ]
+            }
+        elif "native_decide" in code or "norm_num" in code:
+            resp = {"results": [{"response": {"env": 1, "messages": []}}]}
+        else:
+            resp = {
+                "results": [
+                    {
+                        "response": {
+                            "env": 1,
+                            "messages": [
+                                {"severity": "error", "data": "unsolved goals"}
+                            ],
+                        }
+                    }
+                ]
+            }
+        return _FakeHTTPResponse(resp)
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(verifier_mod.time, "sleep", lambda _: None)
+
+    verdicts_log = tmp_path / "verdicts.jsonl"
+    monkeypatch.setenv("KIMINA_URL", "http://127.0.0.1:8100")
+    monkeypatch.setenv("KIMINA_API_KEY", "test-secret")
+    monkeypatch.setenv("MINIF2F_VERIFY_WORKERS", "4")
+    monkeypatch.setenv("MINIF2F_VERDICTS_LOG", str(verdicts_log))
+
+    # 4 samples: 1 valid (`norm_num`), 1 `native_decide` (gym_compat=1, strict=0), 2 wrong.
+    generations = [
+        "```lean4\ntheorem demo_thm : 1 + 1 = 2 := by\n  norm_num\n```",
+        "```lean4\ntheorem demo_thm : 1 + 1 = 2 := by\n  native_decide\n```",
+        "```lean4\ntheorem demo_thm : 1 + 1 = 2 := by\n  omega_fail\n```",
+        "",
+    ]
+    doc = _sample_doc()
+    scores = utils.process_results(doc, [generations])
+
+    assert transient_fail["count"] == 1
+    assert all(a == "Bearer test-secret" for a in seen_auth)
+    assert math.isclose(scores["sample_success"], 1 / 4)
+    assert math.isclose(scores["sample_success_gym_compat"], 2 / 4)
+    assert math.isclose(scores["pass_at_1"], 1 / 4)
+    assert math.isclose(scores["pass_at_1_gym_compat"], 2 / 4)
+    assert math.isclose(scores["pass_at_4"], 1.0)
+    assert math.isclose(scores["pass_at_4_gym_compat"], 1.0)
+
+    logged = [
+        json.loads(line)
+        for line in verdicts_log.read_text(encoding="utf-8").splitlines()
+    ]
+    assert len(logged) == 4
+    assert logged[0]["strict_passed"] is True
+    assert logged[1]["strict_passed"] is False
+    assert logged[1]["strict_status"] == "forbidden_construct"
+    assert logged[1]["gym_compat_passed"] is True
+    assert logged[3]["strict_status"] == "empty_generation"
+
+
+def test_persistent_kimina_failure_raises(monkeypatch):
+    def always_503(req, timeout=None):
+        del timeout
+        raise urllib.error.HTTPError(
+            req.full_url, 503, "Service Unavailable", {}, io.BytesIO(b"")
+        )
+
+    monkeypatch.setattr(urllib.request, "urlopen", always_503)
+    monkeypatch.setattr(verifier_mod.time, "sleep", lambda _: None)
+
+    verifier = KiminaVerifier(
+        url="http://127.0.0.1:8100", n_retries=1, retry_backoff=0.01
+    )
+    with pytest.raises(KiminaServerError):
+        verifier.verify_sample(_sample_doc(), "```lean4\n  rfl\n```")
+
+
+def test_keep_all_samples_and_dual_metrics():
+    verdicts = [
+        SampleVerdict(True, "proved", True, "completed"),
+        SampleVerdict(False, "failed", True, "completed"),
+        SampleVerdict(False, "failed", False, "failed"),
+        SampleVerdict(False, "failed", False, "failed"),
+    ]
+    metrics = utils.compute_dual_metrics(verdicts)
+    assert math.isclose(metrics["pass_at_1"], 0.25)
+    assert math.isclose(metrics["pass_at_1_gym_compat"], 0.50)
+    assert "pass_at_8" not in metrics  # only k <= n emitted
+    assert utils.keep_all_samples([["a", "b"]], [{}]) == [["a", "b"]]
