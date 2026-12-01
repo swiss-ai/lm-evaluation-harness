@@ -10,6 +10,7 @@ doc_to_target: !function utils.doc_to_target
 process_results: !function utils.process_results
 repeats: 32
 generation_kwargs:
+  until: []
   do_sample: true
   temperature: 1.0
   top_p: 1.0

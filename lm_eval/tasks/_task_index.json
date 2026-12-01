@@ -69591,6 +69591,14 @@
       "tags": [],
       "yaml_path": "leaderboard/musr/musr_team_allocation.yaml"
     },
+    "lean": {
+      "kind": "TAG",
+      "tags": [
+        "minif2f_lean4_test",
+        "minif2f_lean4_valid"
+      ],
+      "yaml_path": null
+    },
     "ledgar": {
       "kind": "PY_TASK",
       "tags": [],
@@ -75962,6 +75970,14 @@
       ],
       "yaml_path": null
     },
+    "math": {
+      "kind": "TAG",
+      "tags": [
+        "minif2f_lean4_test",
+        "minif2f_lean4_valid"
+      ],
+      "yaml_path": null
+    },
     "math_word_problems": {
       "kind": "TAG",
       "tags": [
@@ -76943,6 +76959,27 @@
         "math_word_problems"
       ],
       "yaml_path": "minerva_math/minerva_math_precalc.yaml"
+    },
+    "minif2f_lean4": {
+      "kind": "GROUP",
+      "tags": [],
+      "yaml_path": "minif2f_lean4/minif2f_lean4.yaml"
+    },
+    "minif2f_lean4_test": {
+      "kind": "TASK",
+      "tags": [
+        "lean",
+        "math"
+      ],
+      "yaml_path": "minif2f_lean4/minif2f_lean4_test.yaml"
+    },
+    "minif2f_lean4_valid": {
+      "kind": "TASK",
+      "tags": [
+        "lean",
+        "math"
+      ],
+      "yaml_path": "minif2f_lean4/minif2f_lean4_valid.yaml"
     },
     "mlogiqa_gen": {
       "kind": "GROUP",
@@ -119201,6 +119238,6 @@
       "yaml_path": "zhoblimp/you_yige.yaml"
     }
   },
-  "entry_count": 16255,
+  "entry_count": 16260,
   "schema_version": 1
 }

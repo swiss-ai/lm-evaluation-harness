@@ -114,6 +114,7 @@ def test_yaml_configs_defaults():
         Loader=_TaskYamlLoader,  # noqa: S506
     )
     assert base["repeats"] == 32
+    assert base["generation_kwargs"]["until"] == []
     assert base["generation_kwargs"]["temperature"] == 1.0
     assert base["generation_kwargs"]["top_p"] == 1.0
     assert base["generation_kwargs"]["max_gen_toks"] == 16000
