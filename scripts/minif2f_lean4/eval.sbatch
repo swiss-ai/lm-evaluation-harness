@@ -25,7 +25,7 @@ set -euo pipefail
 TOKENIZER="${TOKENIZER:-${MODEL}}"
 TASKS="${TASKS:-minif2f_lean4}"
 MODEL_TYPE="${MODEL_TYPE:-apertus2-completions}"
-THINKING="${THINKING:-medium}"
+REASONING_EFFORT="${REASONING_EFFORT:-medium}"
 VLLM_PORT="${VLLM_PORT:-8000}"
 KIMINA_PORT="${KIMINA_PORT:-8100}"
 KIMINA_REPLS="${KIMINA_REPLS:-32}"
@@ -134,7 +134,7 @@ export MINIF2F_VERDICTS_LOG="${OUT_DIR}/verdicts.jsonl"
 
 # --- 3. Run lm_eval with SQLite request cache for preemption resume ---
 NUM_CONCURRENT="${NUM_CONCURRENT:-$((NODES * 4 * MAX_NUM_SEQS))}"
-MODEL_ARGS="model=chonk,base_url=${VLLM_URL}/v1/completions,tokenizer=${TOKENIZER},thinking=${THINKING},num_concurrent=${NUM_CONCURRENT},max_length=16384,timeout=1800"
+MODEL_ARGS="model=chonk,base_url=${VLLM_URL}/v1/completions,tokenizer=${TOKENIZER},reasoning_effort=${REASONING_EFFORT},num_concurrent=${NUM_CONCURRENT},max_model_len=16384,timeout=1800"
 
 cmd=(
     "${LM_EVAL_PY}" -m lm_eval
