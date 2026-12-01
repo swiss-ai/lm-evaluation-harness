@@ -41,14 +41,50 @@ if [[ "${KIMINA_STAGE}" == "0" ]]; then
     KIMINA_LEAN_SYSROOT="${LEAN_TOOLCHAIN}"
     echo "Lean read in place (KIMINA_STAGE=0)"
 else
-    echo "Staging Lean toolchain + Mathlib into ${SHM_DIR}..."
-    mkdir -p "${SHM_DIR}/toolchain" "${SHM_DIR}/packages"
-    cp -a "${LEAN_TOOLCHAIN}/." "${SHM_DIR}/toolchain/"
-    for pkg in "${LEAN_PROJECT}"/.lake/packages/*/.lake/build/lib/lean; do
-        name=$(basename "$(dirname "$(dirname "$(dirname "$(dirname "${pkg}")")")")")
-        mkdir -p "${SHM_DIR}/packages/${name}"
-        cp -a "${pkg}/." "${SHM_DIR}/packages/${name}/"
-    done
+    echo "Staging Lean toolchain + Mathlib into ${SHM_DIR} (64 parallel workers)..."
+    "${PY}" - "${LEAN_TOOLCHAIN}" "${LEAN_PROJECT}" "${SHM_DIR}" <<'PY'
+import concurrent.futures
+import os
+import shutil
+import sys
+import time
+from pathlib import Path
+
+t0 = time.monotonic()
+toolchain = Path(sys.argv[1])
+project = Path(sys.argv[2])
+dst = Path(sys.argv[3])
+
+pairs = []
+def collect(src_root: Path, dst_root: Path):
+    for root, dirs, files in os.walk(src_root):
+        rel = Path(root).relative_to(src_root)
+        target_dir = dst_root / rel
+        target_dir.mkdir(parents=True, exist_ok=True)
+        for name in files:
+            s = Path(root) / name
+            d = target_dir / name
+            pairs.append((s, d))
+
+collect(toolchain, dst / "toolchain")
+pkg_dirs = sorted((project / ".lake" / "packages").glob("*/.lake/build/lib/lean"))
+for pkg in pkg_dirs:
+    pkg_name = pkg.parents[3].name
+    collect(pkg, dst / "packages" / pkg_name)
+
+def copy_one(pair):
+    s, d = pair
+    if s.is_symlink():
+        os.symlink(os.readlink(s), d)
+    else:
+        shutil.copy2(s, d)
+
+with concurrent.futures.ThreadPoolExecutor(max_workers=64) as pool:
+    for _ in pool.map(copy_one, pairs):
+        pass
+
+print(f"Staged {len(pairs)} files into {dst} in {time.monotonic() - t0:.1f}s", flush=True)
+PY
     KIMINA_LEAN_PATH=$(ls -d "${SHM_DIR}"/packages/* | paste -sd: -)
     KIMINA_LEAN_SYSROOT="${SHM_DIR}/toolchain"
 fi
