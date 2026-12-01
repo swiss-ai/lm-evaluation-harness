@@ -141,6 +141,7 @@ cmd=(
     --model "${MODEL_TYPE}"
     --model_args "${MODEL_ARGS}"
     --tasks "${TASKS}"
+    --apply_chat_template
     --confirm_run_unsafe_code
     --log_samples
     --use_cache "${OUT_DIR}/cache/lm_eval_cache"
