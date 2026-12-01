@@ -1,0 +1,31 @@
+image = "jfrog.svc.cscs.ch/docker-group-csstaff/alps-images/vllm-apertus2-cuda@sha256:2daf3b1906ab62291c00b6a78d9eaa8aa85aad792abffb6695dc89ce9dcc9e05"
+
+mounts = [
+    "/capstor/",
+    "/iopsstor/",
+    "/ritom/",
+    "${HOME}:${HOME}"
+]
+
+workdir = "${PWD}"
+writable = true
+
+[env]
+PATH = "/usr/local/lib/python3.12/dist-packages/torch_tensorrt/bin:/usr/local/nvidia/bin:/usr/local/cuda/bin:/usr/local/mpi/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/ucx/bin:/opt/amazon/efa/bin:/opt/tensorrt/bin"
+PYTHONNOUSERSITE = "1"
+PMIX_MCA_psec = "native"
+UCCL_EP_TRANSPORT = "cxi"
+UCCL_P2P_TRANSPORT = "cxi"
+UCCL_CXI_THREADING = "safe"
+NIXL_PLUGIN_DIR = "/usr/local/lib/aarch64-linux-gnu/plugins"
+HF_HOME = "/iopsstor/scratch/cscs/${USER}/hf_cache"
+HF_HUB_CACHE = "/iopsstor/scratch/cscs/${USER}/hf_cache/hub"
+PIP_CACHE_DIR = "/ritom/scratch/cscs/${USER}/cache/pip"
+CUDA_CACHE_DISABLE = "1"
+NCCL_PXN_DISABLE = "1"
+NCCL_CROSS_NIC = "0"
+VLLM_ENGINE_READY_TIMEOUT_S = "1800"
+
+[annotations]
+com.hooks.cxi.enabled = "false"
+com.hooks.netstack.source = "host"

@@ -18,9 +18,9 @@ JOB_TIME="${JOB_TIME:-08:00:00}"
 ACCOUNT="${ACCOUNT:-infra01}"
 
 export REPO_DIR MODEL OUT_DIR
-export VLLM_EDF="${VLLM_EDF:-${SCRATCH}/chonk-proofnet/environment.toml}"
-export LM_EVAL_PY="${LM_EVAL_PY:-${SCRATCH}/chonk-proofnet/venv/bin/python}"
-export KIMINA_INSTALL="${KIMINA_INSTALL:-${SCRATCH}/lean-kimina/install}"
+export VLLM_EDF="${VLLM_EDF:-${REPO_DIR}/scripts/minif2f_lean4/vllm-apertus2.toml}"
+export LM_EVAL_PY="${LM_EVAL_PY:-$(command -v python3)}"
+export KIMINA_INSTALL="${KIMINA_INSTALL:-/capstor/store/cscs/swissai/infra01/lean_apertus_v2/kimina-install}"
 
 mkdir -p "${OUT_DIR}/logs"
 sbatch_cmd=(

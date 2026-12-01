@@ -49,12 +49,20 @@ lm_eval \
 ```
 
 ### On Clariden (One Command, 2–4 GH200 Nodes)
+
+The Clariden launcher uses shared `infra01` assets by default (zero personal scratch dependencies):
+- **vLLM EDF:** bundled at `scripts/minif2f_lean4/vllm-apertus2.toml`
+- **Lean v4.34.0 + Mathlib:** `/capstor/store/cscs/swissai/infra01/lean_apertus_v2/lean-v4.34.0`
+- **Kimina Lean Server + REPL:** `/capstor/store/cscs/swissai/infra01/lean_apertus_v2/kimina-install`
+
 ```bash
-# Smoke test on debug partition (5 problems per split):
-MODEL=/path/to/hf_ckpt PARTITION=debug NODES=2 JOB_TIME=00:45:00 LIMIT=5 \
+# Smoke test on debug partition (2 problems per split x 32 repeats = 128 rollouts):
+LM_EVAL_PY=/path/to/lm_eval_venv/bin/python \
+MODEL=/path/to/hf_ckpt PARTITION=debug NODES=2 JOB_TIME=00:45:00 LIMIT=2 \
   bash scripts/minif2f_lean4/run_clariden.sh
 
 # Full pass@32 run (486 x 32 = 15,552 rollouts; resumable via --use_cache):
+LM_EVAL_PY=/path/to/lm_eval_venv/bin/python \
 MODEL=/path/to/hf_ckpt NODES=4 JOB_TIME=06:00:00 \
   bash scripts/minif2f_lean4/run_clariden.sh
 ```

@@ -154,4 +154,4 @@ fi
 
 echo "Running: ${cmd[*]}"
 cd "${REPO_DIR}"
-"${cmd[@]}" 2>&1 | tee "${LOGS}/lm_eval-${TAG}.log"
+PYTHONPATH="${REPO_DIR}${PYTHONPATH:+:${PYTHONPATH}}" "${cmd[@]}" 2>&1 | tee "${LOGS}/lm_eval-${TAG}.log"
