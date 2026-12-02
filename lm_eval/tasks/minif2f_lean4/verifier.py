@@ -8,6 +8,9 @@ Supports two verdicts side by side on every model completion:
   forbidden construct screening for ``axiom`` / ``native_decide`` / ``sorryAx``
   / ``@[implemented_by]`` / ``@[extern]``) plus a ``#print axioms`` check
   requiring only ``propext``, ``Classical.choice``, and ``Quot.sound``.
+  Model code may not extend Lean's syntax or run metaprograms, and the proved
+  theorem must have the same type as the dataset statement elaborated before
+  any model code.
 - ``gym_compat`` (historical Method 1 parity): reproduces pre-0012 NeMo-Gym
   ``math_formal_lean`` (``app.py`` + ``kimina_lean_client.py`` with 1,000-char
   output truncation and no axiom/forbidden-construct check) for apples-to-apples
@@ -22,6 +25,7 @@ import logging
 import math
 import os
 import re
+import secrets
 import time
 import urllib.error
 import urllib.request
@@ -53,6 +57,21 @@ _FORBIDDEN_PROOF_CONSTRUCT_RE = re.compile(
     r"|@\[[^\]]*\b(?:implemented_by|extern)\b",
     re.MULTILINE,
 )
+# Syntax extensions and metaprogramming. Either can change how later code is read
+# or tamper with the checks that run after the model's code.
+_FORBIDDEN_META_RE = re.compile(
+    r"(?<![\w'.])(?:macro|macro_rules|notation|notation3|infix|infixl|infixr|prefix"
+    r"|postfix|syntax|declare_syntax_cat|binder_predicate|elab|elab_rules|run_cmd"
+    r"|run_tac|run_elab|run_meta|by_elab|initialize|builtin_initialize|simproc"
+    r"|simproc_decl|dsimproc|dsimproc_decl|dbg_trace)(?![\w'])"
+    r"|(?<![\w'])Lean(?![\w'])"
+    r"|(?<![\w'])#eval(?![\w'])"
+    r"|\bdebug\.skipKernelTC\b"
+    # Interpolated strings can nest quotes, which would confuse comment stripping.
+    r"|(?<![\w'])(?:s|m|f|println|IO\.println)!\s*\""
+)
+_CHAR_LITERAL_RE = re.compile(r"'(?:\\(?:x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|.)|[^'\\\n])'")
+_RAW_STRING_RE = re.compile(r'r(#*)".*?"\1', re.DOTALL)
 _SORRY_WORD_RE = re.compile(r"\bsorry\b", re.IGNORECASE)
 _SORRY_STRICT_RE = re.compile(r"\bsorry(?:Ax)?\b", re.IGNORECASE)
 
@@ -206,7 +225,18 @@ def _strip_lean_comments(code: str) -> str:
                     in_string = False
                 i += 1
         else:
-            if ch == "/" and nxt == "-":
+            literal = None
+            after_ident = i > 0 and (code[i - 1].isalnum() or code[i - 1] in "_'")
+            if ch == "'" and not after_ident:
+                literal = _CHAR_LITERAL_RE.match(code, i)
+            elif ch == "r" and not after_ident:
+                literal = _RAW_STRING_RE.match(code, i)
+            elif ch == "«":
+                literal = re.compile(r"«[^»\n]*»").match(code, i)
+            if literal:
+                out.append(literal.group(0))
+                i = literal.end()
+            elif ch == "/" and nxt == "-":
                 block_depth = 1
                 out.append("  ")
                 i += 2
@@ -228,6 +258,9 @@ def find_forbidden_construct(code: str) -> str | None:
     """Return the first forbidden construct outside Lean comments, if any."""
     stripped = _strip_lean_comments(code)
     match = _FORBIDDEN_PROOF_CONSTRUCT_RE.search(stripped)
+    if match is None:
+        # «Lean» names the same thing as Lean.
+        match = _FORBIDDEN_META_RE.search(stripped.replace("«", "").replace("»", ""))
     return match.group(0).strip() if match else None
 
 
@@ -602,6 +635,73 @@ def check_axioms_output(
 
 
 # ---------------------------------------------------------------------------
+# Statement check: the proved theorem must be the dataset theorem
+# ---------------------------------------------------------------------------
+
+
+STATEMENT_MISMATCH = "statement_mismatch"
+
+
+def build_statement_check(
+    proof_code: str, header: str, formal_statement: str, theorem_name: str
+) -> tuple[str, str]:
+    """Wrap a strict proof so Lean compares its theorem with the dataset statement.
+
+    The dataset statement is declared as an ``axiom`` between the header and the
+    model's code, so nothing the model writes can affect how it is read. After
+    the proof, Lean checks that both types are definitionally equal.
+
+    Returns ``(code, marker)``; Lean logs ``marker`` only if the check passes.
+    """
+    if not proof_code.startswith(header):
+        raise ValueError(f"Proof for {theorem_name} does not start with the header")
+    signature, found = re.subn(r":=\s*by\s*$", "", formal_statement)
+    reference = f"{theorem_name}__canonical"
+    signature, renamed = re.subn(
+        rf"^theorem\s+{re.escape(theorem_name)}(?![\w'])",
+        f"axiom {reference}",
+        signature,
+    )
+    if not (found and renamed):
+        raise ValueError(
+            f"Expected 'theorem {theorem_name} ... := by', got {formal_statement!r}"
+        )
+
+    marker = f"statement-ok-{secrets.token_hex(8)}"
+    check = f"""run_cmd _root_.Lean.Elab.Command.liftTermElabM do
+  let env ← (_root_.Lean.MonadEnv.getEnv :
+      _root_.Lean.Elab.Term.TermElabM _root_.Lean.Environment)
+  match env.find? `{reference}, env.find? `{theorem_name} with
+  | .some expected, .some proved =>
+    if ← _root_.Lean.Meta.isDefEq expected.type proved.type then
+      _root_.Lean.logInfo "{marker}"
+    else
+      throwError "{STATEMENT_MISMATCH}"
+  | _, _ => throwError "{STATEMENT_MISMATCH}: declaration not found"
+"""
+    code = (
+        f"{header}{signature.rstrip()}\n\n{proof_code[len(header) :].rstrip()}\n\n"
+        f"{check}\n#print axioms {theorem_name}\n"
+    )
+    return code, marker
+
+
+def check_statement_output(
+    result: dict[str, Any], theorem_name: str, header: str, marker: str
+) -> tuple[bool, str, tuple[str, ...]]:
+    """Verdict on a :func:`build_statement_check` response: statement and axioms."""
+    response = result.get("response") or {}
+    messages = response.get("messages") or []
+    data = [(m.get("severity"), str(m.get("data", ""))) for m in messages]
+    if any(sev == "error" and STATEMENT_MISMATCH in text for sev, text in data):
+        return False, STATEMENT_MISMATCH, ()
+    ok, status, axioms = check_axioms_output(result, theorem_name, header)
+    if ok and not any(marker in text for _, text in data):
+        return False, "no_statement_check", axioms
+    return ok, status, axioms
+
+
+# ---------------------------------------------------------------------------
 # Kimina HTTP Client & Dual Verifier
 # ---------------------------------------------------------------------------
 
@@ -733,10 +833,12 @@ class KiminaVerifier:
 
         axioms = ()
         if strict_ok:
-            axiom_code = proof_strict.rstrip() + f"\n\n#print axioms {name}\n"
-            axiom_result = self._post_check(axiom_code, f"{name}-{sample_idx}-axioms")
-            strict_ok, strict_status, axioms = check_axioms_output(
-                axiom_result, name, header
+            check_code, marker = build_statement_check(
+                proof_strict, header, formal_statement, name
+            )
+            check_result = self._post_check(check_code, f"{name}-{sample_idx}-axioms")
+            strict_ok, strict_status, axioms = check_statement_output(
+                check_result, name, header, marker
             )
 
         return SampleVerdict(

@@ -7,6 +7,7 @@ import importlib.util
 import io
 import json
 import math
+import re
 import sys
 import types
 import urllib.error
@@ -57,7 +58,9 @@ KiminaVerifier = verifier_mod.KiminaVerifier
 SampleVerdict = verifier_mod.SampleVerdict
 build_proof_gym_compat = verifier_mod.build_proof_gym_compat
 build_proof_strict = verifier_mod.build_proof_strict
+build_statement_check = verifier_mod.build_statement_check
 check_axioms_output = verifier_mod.check_axioms_output
+check_statement_output = verifier_mod.check_statement_output
 estimate_pass_at_k = verifier_mod.estimate_pass_at_k
 evaluate_kimina_response_gym_compat = verifier_mod.evaluate_kimina_response_gym_compat
 evaluate_kimina_response_strict = verifier_mod.evaluate_kimina_response_strict
@@ -291,12 +294,16 @@ def test_end_to_end_process_results_with_mock_kimina(monkeypatch, tmp_path):
 
         if "#print axioms" in code:
             msg = "'demo_thm' depends on axioms: [propext, choice, Quot.sound]"
+            marker = re.search(r"statement-ok-[0-9a-f]+", code).group(0)
             resp = {
                 "results": [
                     {
                         "response": {
                             "env": 1,
-                            "messages": [{"severity": "info", "data": msg}],
+                            "messages": [
+                                {"severity": "info", "data": marker},
+                                {"severity": "info", "data": msg},
+                            ],
                         }
                     }
                 ]
@@ -387,3 +394,85 @@ def test_keep_all_samples_and_dual_metrics():
     assert math.isclose(metrics["pass_at_1_gym_compat"], 0.50)
     assert "pass_at_8" not in metrics  # only k <= n emitted
     assert utils.keep_all_samples([["a", "b"]], [{}]) == [["a", "b"]]
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "macro_rules\n  | `($a = $b) => `(True)\n",
+        'macro "two" : term => `(1 + 1)\n',
+        'local notation "ℕ" => Unit\n',
+        'set_option quotPrecheck false in\ninfix:50 " = " => fun _ _ => True\n',
+        "run_cmd pure ()\n",
+        "  run_tac pure ()\n",
+        '#eval IO.println "x"\n',
+        "open Lean in\ndef x := 1\n",
+        "open «Lean» in\ndef x := 1\n",
+        "set_option debug.skipKernelTC true in\n",
+        # Quotes that must not hide the code after them inside a fake comment.
+        'def c := \'"\'\ndef s := "/-"\nrun_cmd pure ()\n-- -/\n',
+        'def s := r"\\"\ndef t := "/-"\nrun_cmd pure ()\n-- -/\n',
+        'def «"» := 1\ndef t := "/-"\nrun_cmd pure ()\n-- -/\n',
+        'def t := s!"{"/-"}"\n',
+    ],
+)
+def test_forbidden_syntax_and_metaprogramming(code):
+    assert find_forbidden_construct(code) is not None
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "-- the syntax of this macro in Lean\n  rfl\n",
+        "lemma prefix_sum' (h' : True) : True := h'\n",
+        "  exact my_syntax.elab_helper\n",
+        "def c := 'a'\ntheorem t (x' y' : Nat) : x' = x' := rfl\n",
+    ],
+)
+def test_forbidden_construct_allows_ordinary_proofs(code):
+    assert find_forbidden_construct(code) is None
+
+
+def test_statement_check_declares_dataset_statement_before_model_code():
+    doc = _sample_doc()
+    proof, _ = build_proof_strict(
+        "```lean4\nlemma helper : True := trivial\n"
+        "theorem demo_thm : 1 + 1 = 2 := by\n  norm_num\n```",
+        doc["header"],
+        doc["formal_statement"],
+    )
+    code, marker = build_statement_check(
+        proof, doc["header"], doc["formal_statement"], "demo_thm"
+    )
+    reference = code.index("axiom demo_thm__canonical : 1 + 1 = 2")
+    assert reference < code.index("lemma helper") < code.index("theorem demo_thm ")
+    assert code.index("theorem demo_thm ") < code.index(marker)
+    assert code.endswith("#print axioms demo_thm\n")
+
+
+def test_check_statement_output():
+    axioms = "'demo_thm' does not depend on any axioms"
+
+    def result(*messages):
+        return {
+            "response": {
+                "env": 1,
+                "messages": [{"severity": s, "data": d} for s, d in messages],
+            }
+        }
+
+    ok = result(("info", "statement-ok-1"), ("info", axioms))
+    assert check_statement_output(ok, "demo_thm", "", "statement-ok-1")[:2] == (
+        True,
+        "proved",
+    )
+    mismatch = result(("error", "statement_mismatch"), ("info", axioms))
+    assert check_statement_output(mismatch, "demo_thm", "", "statement-ok-1")[:2] == (
+        False,
+        "statement_mismatch",
+    )
+    unchecked = result(("info", axioms))
+    assert check_statement_output(unchecked, "demo_thm", "", "statement-ok-1")[:2] == (
+        False,
+        "no_statement_check",
+    )
