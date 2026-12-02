@@ -59,7 +59,6 @@ SampleVerdict = verifier_mod.SampleVerdict
 build_proof_gym_compat = verifier_mod.build_proof_gym_compat
 build_proof_strict = verifier_mod.build_proof_strict
 build_statement_check = verifier_mod.build_statement_check
-check_axioms_output = verifier_mod.check_axioms_output
 check_statement_output = verifier_mod.check_statement_output
 estimate_pass_at_k = verifier_mod.estimate_pass_at_k
 evaluate_kimina_response_gym_compat = verifier_mod.evaluate_kimina_response_gym_compat
@@ -211,55 +210,6 @@ def test_sorry_truncation_and_info_false_positive():
     assert evaluate_kimina_response_strict(missing_env) == (False, "error")
 
 
-def test_check_axioms_output():
-    header = "import Mathlib\nopen Classical\n"
-    ok_res = {
-        "response": {
-            "env": 1,
-            "messages": [
-                {
-                    "severity": "info",
-                    "data": "'demo_thm' depends on axioms: [propext, choice, Quot.sound]",
-                }
-            ],
-        }
-    }
-    assert check_axioms_output(ok_res, "demo_thm", header) == (
-        True,
-        "proved",
-        ("propext", "Classical.choice", "Quot.sound"),
-    )
-
-    no_ax_res = {
-        "response": {
-            "env": 1,
-            "messages": [
-                {
-                    "severity": "info",
-                    "data": "'demo_thm' does not depend on any axioms",
-                }
-            ],
-        }
-    }
-    assert check_axioms_output(no_ax_res, "demo_thm", header) == (True, "proved", ())
-
-    bad_ax_res = {
-        "response": {
-            "env": 1,
-            "messages": [
-                {
-                    "severity": "info",
-                    "data": "'demo_thm' depends on axioms: [propext, Lean.ofReduceBool]",
-                }
-            ],
-        }
-    }
-    ok, status, axioms = check_axioms_output(bad_ax_res, "demo_thm", header)
-    assert ok is False
-    assert status == "disallowed_axioms"
-    assert "Lean.ofReduceBool" in axioms
-
-
 class _FakeHTTPResponse:
     def __init__(self, payload: dict):
         self._body = json.dumps(payload).encode("utf-8")
@@ -292,8 +242,7 @@ def test_end_to_end_process_results_with_mock_kimina(monkeypatch, tmp_path):
                 req.full_url, 499, "Client Closed Request", {}, io.BytesIO(b"")
             )
 
-        if "#print axioms" in code:
-            msg = "'demo_thm' depends on axioms: [propext, choice, Quot.sound]"
+        if "collectAxioms" in code:
             marker = re.search(r"statement-ok-[0-9a-f]+", code).group(0)
             resp = {
                 "results": [
@@ -301,8 +250,10 @@ def test_end_to_end_process_results_with_mock_kimina(monkeypatch, tmp_path):
                         "response": {
                             "env": 1,
                             "messages": [
-                                {"severity": "info", "data": marker},
-                                {"severity": "info", "data": msg},
+                                {
+                                    "severity": "info",
+                                    "data": f"{marker} propext Classical.choice",
+                                },
                             ],
                         }
                     }
@@ -447,32 +398,40 @@ def test_statement_check_declares_dataset_statement_before_model_code():
     reference = code.index("axiom demo_thm__canonical : 1 + 1 = 2")
     assert reference < code.index("lemma helper") < code.index("theorem demo_thm ")
     assert code.index("theorem demo_thm ") < code.index(marker)
-    assert code.endswith("#print axioms demo_thm\n")
+    assert "collectAxioms `demo_thm" in code
 
 
 def test_check_statement_output():
-    axioms = "'demo_thm' does not depend on any axioms"
-
-    def result(*messages):
-        return {
+    def check(*messages):
+        result = {
             "response": {
                 "env": 1,
                 "messages": [{"severity": s, "data": d} for s, d in messages],
             }
         }
+        return check_statement_output(result, "statement-ok-1")[:2]
 
-    ok = result(("info", "statement-ok-1"), ("info", axioms))
-    assert check_statement_output(ok, "demo_thm", "", "statement-ok-1")[:2] == (
-        True,
-        "proved",
-    )
-    mismatch = result(("error", "statement_mismatch"), ("info", axioms))
-    assert check_statement_output(mismatch, "demo_thm", "", "statement-ok-1")[:2] == (
+    assert check(("info", "statement-ok-1")) == (True, "proved")
+    assert check(("info", "statement-ok-1 propext Quot.sound")) == (True, "proved")
+    assert check(("info", "statement-ok-1 propext cheat")) == (
         False,
-        "statement_mismatch",
+        "disallowed_axioms",
     )
-    unchecked = result(("info", axioms))
-    assert check_statement_output(unchecked, "demo_thm", "", "statement-ok-1")[:2] == (
-        False,
-        "no_statement_check",
-    )
+    assert check(("error", "statement_mismatch")) == (False, "statement_mismatch")
+    # Text printed by model code cannot stand in for the check's own report.
+    fake = ("info", "'demo_thm' does not depend on any axioms")
+    assert check(fake) == (False, "no_statement_check")
+    assert check(fake, ("info", "statement-ok-1 cheat")) == (False, "disallowed_axioms")
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "@[simp] axiom cheat : False\n",
+        "def pad := 0 axiom cheat : False\n",
+        "declare_simp_like_tactic foo\n",
+        'def y := x!\'"\'"\ndef z := "/-"\nrun_cmd pure ()\n-- -/\n',
+    ],
+)
+def test_forbidden_constructs_anywhere_on_a_line(code):
+    assert find_forbidden_construct(code) is not None
