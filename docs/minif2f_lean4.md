@@ -25,7 +25,7 @@ Every completion is scored under two verifier regimes in a single pass (reusing 
 
 Model code placed before the theorem can change what the theorem's text means; for example, `macro_rules` can read every `a = b` as `True`. `strict` therefore:
 
-1. rejects syntax extensions (`macro`, `macro_rules`, `notation`, `syntax`, `elab`, ...) and metaprogramming (`run_cmd`, `run_tac`, `#eval`, any use of the `Lean` namespace, ...);
+1. rejects syntax extensions (`macro`, `macro_rules`, `notation`, `syntax`, `elab`, ...) and metaprogramming (`run_cmd`, `run_tac`, `#eval`, any use of the `Lean` namespace, ...), and sends Lean the comment-stripped code that was screened, so comments cannot hide a command;
 2. declares the dataset statement as an `axiom` before the model's code, and has Lean check after the proof that the proved theorem has a definitionally equal type (status `statement_mismatch` otherwise);
 3. collects the theorem's axioms in that same check and reports them in a message tagged with a random marker, so text printed by model code is not trusted.
 

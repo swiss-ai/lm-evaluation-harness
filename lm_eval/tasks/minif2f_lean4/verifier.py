@@ -51,7 +51,7 @@ _DECL_START_RE = re.compile(
     r"(theorem|example)\b(?:\s+([^\s:({\[]+))?"
 )
 _FORBIDDEN_PROOF_CONSTRUCT_RE = re.compile(
-    r"(?<![\w'.])axiom(?![\w'])"
+    r"(?<![A-Za-z_])axiom(?![\w'])"
     r"|\bnative_decide\b"
     r"|\bsorryAx\b"
     r"|@\[[^\]]*\b(?:implemented_by|extern)\b",
@@ -60,15 +60,15 @@ _FORBIDDEN_PROOF_CONSTRUCT_RE = re.compile(
 # Syntax extensions and metaprogramming. Either can change how later code is read
 # or tamper with the checks that run after the model's code.
 _FORBIDDEN_META_RE = re.compile(
-    r"(?<![\w'.])(?:macro|macro_rules|notation|notation3|infix|infixl|infixr|prefix"
+    r"(?<![A-Za-z_])(?:macro|macro_rules|notation|notation3|infix|infixl|infixr|prefix"
     r"|postfix|syntax|declare_syntax_cat|binder_predicate|elab|elab_rules|run_cmd"
     r"|run_tac|run_elab|run_meta|by_elab|initialize|builtin_initialize|simproc"
     r"|simproc_decl|dsimproc|dsimproc_decl|dbg_trace|declare_\w+|register_\w+)(?![\w'])"
-    r"|(?<![\w'])Lean(?![\w'])"
-    r"|(?<![\w'])#eval(?![\w'])"
+    r"|(?<![A-Za-z_])Lean(?![\w'])"
+    r"|#eval(?![\w'])"
     r"|\bdebug\.skipKernelTC\b"
     # Interpolated strings can nest quotes, which would confuse comment stripping.
-    r"|(?<![\w'])(?:s|m|f|println|IO\.println)!\s*\""
+    r"|(?<![A-Za-z_])(?:s|m|f|println|IO\.println)!\s*\""
 )
 _CHAR_LITERAL_RE = re.compile(r"'(?:\\(?:x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|.)|[^'\\\n])'")
 _RAW_STRING_RE = re.compile(r'r(#*)".*?"\1', re.DOTALL)
@@ -241,8 +241,9 @@ def _strip_lean_comments(code: str) -> str:
                 i = literal.end()
             elif ch == "/" and nxt == "-":
                 block_depth = 1
-                out.append("  ")
-                i += 2
+                width = 3 if code[i + 2 : i + 3] in ("-", "!") else 2
+                out.append(" " * width)
+                i += width
             elif ch == "-" and nxt == "-":
                 while i < n and code[i] != "\n":
                     out.append(" ")
@@ -259,7 +260,11 @@ def _strip_lean_comments(code: str) -> str:
 
 def find_forbidden_construct(code: str) -> str | None:
     """Return the first forbidden construct outside Lean comments, if any."""
-    stripped = _strip_lean_comments(code)
+    return _match_forbidden(_strip_lean_comments(code))
+
+
+def _match_forbidden(stripped: str) -> str | None:
+    """Return the first forbidden construct in already comment-stripped code."""
     match = _FORBIDDEN_PROOF_CONSTRUCT_RE.search(stripped)
     if match is None:
         # «Lean» names the same thing as Lean.
@@ -505,11 +510,14 @@ def build_proof_strict(
 
     Returns ``(full_proof_code, forbidden_construct_or_none)``.
     """
-    cleaned = clean_formal_generation_strict(generation)
+    # Lean receives the comment-stripped code, the same text that is screened below.
+    # If stripping misreads something, Lean cannot see what the screen did not.
+    cleaned = _strip_lean_comments(clean_formal_generation_strict(generation))
     helpers, proof_part = split_helpers_and_proof(
         cleaned, formal_statement=formal_statement or None
     )
-    forbidden = find_forbidden_construct(helpers + "\n" + proof_part)
+    # Not stripped a second time: that could hide text which Lean will receive.
+    forbidden = _match_forbidden(helpers + "\n" + proof_part)
     return header + helpers + formal_statement + proof_part, forbidden
 
 

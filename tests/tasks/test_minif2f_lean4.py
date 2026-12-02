@@ -435,3 +435,36 @@ def test_check_statement_output():
 )
 def test_forbidden_constructs_anywhere_on_a_line(code):
     assert find_forbidden_construct(code) is not None
+
+
+@pytest.mark.parametrize(
+    "hidden",
+    [
+        "/--/ -- -/ macro_rules\n  | `($a = $b) => `(True)\n",
+        "/--/ -- -/ run_cmd pure ()\n",
+        "def c := 'a'run_cmd pure ()\n",
+    ],
+)
+def test_hidden_commands_are_screened(hidden):
+    doc = _sample_doc()
+    generation = f"```lean4\n{hidden}\n{doc['formal_statement']}  rfl\n```"
+    _, forbidden = build_proof_strict(
+        generation, doc["header"], doc["formal_statement"]
+    )
+    assert forbidden is not None
+
+
+def test_strict_sends_lean_only_the_screened_text():
+    doc = _sample_doc()
+    generation = (
+        "```lean4\n/-- helper docs -/\nlemma helper : True := trivial\n"
+        f"{doc['formal_statement']}  -- run_cmd in a comment\n  norm_num\n```"
+    )
+    code, forbidden = build_proof_strict(
+        generation, doc["header"], doc["formal_statement"]
+    )
+    assert forbidden is None
+    assert "lemma helper : True := trivial" in code
+    assert "norm_num" in code
+    assert "helper docs" not in code
+    assert "run_cmd" not in code
