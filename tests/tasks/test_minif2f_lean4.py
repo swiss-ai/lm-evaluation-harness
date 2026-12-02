@@ -17,9 +17,7 @@ import pytest
 import yaml
 
 
-TASK_DIR = (
-    Path(__file__).resolve().parents[2] / "lm_eval" / "tasks" / "minif2f_lean4"
-)
+TASK_DIR = Path(__file__).resolve().parents[2] / "lm_eval" / "tasks" / "minif2f_lean4"
 DATA_FILE = TASK_DIR / "data" / "minif2f_corrected_v434.jsonl"
 SHA_FILE = TASK_DIR / "data" / "SHA256SUMS"
 
@@ -170,7 +168,7 @@ def test_forbidden_construct_detection_ignores_comments():
     assert find_forbidden_construct("  native_decide\n") == "native_decide"
     assert find_forbidden_construct("axiom cheat : False\n") == "axiom"
     assert find_forbidden_construct("  exact sorryAx _ false\n") == "sorryAx"
-    assert find_forbidden_construct("@[extern \"c\"] def f := 0\n") is not None
+    assert find_forbidden_construct('@[extern "c"] def f := 0\n') is not None
     assert (
         find_forbidden_construct("-- native_decide\n/- axiom bad : False -/\n  rfl\n")
         is None

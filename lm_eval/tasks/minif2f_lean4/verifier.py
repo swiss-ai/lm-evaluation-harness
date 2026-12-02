@@ -162,9 +162,7 @@ def extract_proof_only_legacy(lean_code: str) -> str:
     return "\n".join(proof_lines).rstrip()
 
 
-def build_proof_gym_compat(
-    generation: str, header: str, formal_statement: str
-) -> str:
+def build_proof_gym_compat(generation: str, header: str, formal_statement: str) -> str:
     """Build a Lean 4 proof using exact pre-0012 NeMo-Gym logic."""
     cleaned = clean_formal_generation_legacy(generation)
     proof_part = extract_proof_only_legacy(cleaned)
@@ -384,7 +382,9 @@ def _find_theorem_assign_offset(code_from_header: str) -> int | None:
         if depth == 0:
             if (
                 stripped[i : i + 3] == "let"
-                and (i == 0 or not (stripped[i - 1].isalnum() or stripped[i - 1] in "_'"))
+                and (
+                    i == 0 or not (stripped[i - 1].isalnum() or stripped[i - 1] in "_'")
+                )
                 and (
                     i + 3 == n
                     or not (stripped[i + 3].isalnum() or stripped[i + 3] in "_'")
@@ -760,8 +760,7 @@ class KiminaVerifier:
         workers = max(1, min(max_workers, len(generations)))
         if workers == 1:
             return [
-                self.verify_sample(doc, gen, idx)
-                for idx, gen in enumerate(generations)
+                self.verify_sample(doc, gen, idx) for idx, gen in enumerate(generations)
             ]
         verdicts: list[SampleVerdict | None] = [None] * len(generations)
         with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
