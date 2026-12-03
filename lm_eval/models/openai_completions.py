@@ -244,7 +244,7 @@ class LocalChatCompletion(LocalCompletionsAPI):
         # With a reasoning close known: what a reasoning that never closed answers,
         # "keep" (its text, as on completions) or "empty".
         unfinished_reasoning: str = "keep",
-        # Send an answer's reasoning back (reasoning_content) when the answer returns
+        # Send an answer's reasoning back (`reasoning`, vLLM's field) when the answer returns
         # in the history of a multi-turn task; the server's renderer must take it.
         replay_reasoning: bool = False,
         **kwargs,
@@ -298,7 +298,7 @@ class LocalChatCompletion(LocalCompletionsAPI):
             )
         # An earlier answer that still carries its reasoning (see _after_reasoning).
         chat_history = [
-            {**message, "reasoning_content": reasoning}
+            {**message, "reasoning": reasoning}
             if (reasoning := getattr(message.get("content"), "reasoning", None))
             else message
             for message in chat_history

@@ -43,7 +43,7 @@ def test_replayed_reasoning_returns_with_its_answer_in_a_multi_turn_history():
     assert json.loads(prompt.prompt)[1] == {
         "role": "assistant",
         "content": "4",
-        "reasoning_content": "two and two",
+        "reasoning": "two and two",
     }
 
 
