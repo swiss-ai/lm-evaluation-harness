@@ -6,7 +6,7 @@ from operator import itemgetter
 from typing import Any
 
 from lm_eval.api.registry import register_model
-from lm_eval.models.api_models import JsonChatStr, TemplateAPI
+from lm_eval.models.api_models import Generation, JsonChatStr, TemplateAPI
 from lm_eval.models.utils import cap_stop_sequences, handle_stop_sequences
 
 
@@ -241,6 +241,12 @@ class LocalChatCompletion(LocalCompletionsAPI):
         verify_certificate=True,
         ca_cert_path=None,
         auth_token=None,
+        # With a reasoning close known: what a reasoning that never closed answers,
+        # "keep" (its text, as on completions) or "empty".
+        unfinished_reasoning: str = "keep",
+        # Send an answer's reasoning back (reasoning_content) when the answer returns
+        # in the history of a multi-turn task; the server's renderer must take it.
+        replay_reasoning: bool = False,
         **kwargs,
     ):
         super().__init__(
@@ -252,6 +258,19 @@ class LocalChatCompletion(LocalCompletionsAPI):
             auth_token=auth_token,
             **kwargs,
         )
+        if unfinished_reasoning not in ("keep", "empty"):
+            raise ValueError(
+                f"unfinished_reasoning must be 'keep' or 'empty', got {unfinished_reasoning!r}"
+            )
+        self.unfinished_reasoning = unfinished_reasoning
+        self.replay_reasoning = bool(replay_reasoning)
+        if (self.unfinished_reasoning == "empty" or self.replay_reasoning) and not (
+            self.think_start_token and self.think_end_token
+        ):
+            raise ValueError(
+                "unfinished_reasoning=empty and replay_reasoning need think_start_token "
+                "and think_end_token: they tell the server's reasoning from its answer."
+            )
         if self._batch_size > 1:
             eval_logger.warning(
                 "Chat completions does not support batching. Defaulting to batch size 1."
@@ -277,7 +296,32 @@ class LocalChatCompletion(LocalCompletionsAPI):
                 "client-side; the chat-completions server renders it, so they "
                 f"can't be applied: {sorted(kwargs)}"
             )
+        # An earlier answer that still carries its reasoning (see _after_reasoning).
+        chat_history = [
+            {**message, "reasoning_content": reasoning}
+            if (reasoning := getattr(message.get("content"), "reasoning", None))
+            else message
+            for message in chat_history
+        ]
         return JsonChatStr(json.dumps(chat_history, ensure_ascii=False))
+
+    def _after_reasoning(self, text: str, until) -> str:
+        closed = self.think_end_token in text
+        if (
+            not closed
+            and self.unfinished_reasoning == "empty"
+            and text.startswith(self.think_start_token)
+        ):
+            return ""
+        answer = super()._after_reasoning(text, until)
+        if not (closed and self.replay_reasoning):
+            return answer
+        # A task puts the returned string into its history as it is.
+        replayable = Generation(answer)
+        replayable.reasoning = text.rsplit(self.think_end_token, 1)[0].removeprefix(
+            self.think_start_token
+        )
+        return replayable
 
     def _create_payload(
         self,
@@ -304,6 +348,7 @@ class LocalChatCompletion(LocalCompletionsAPI):
         stop = handle_stop_sequences(gen_kwargs.pop("until", None), eos)
         if not isinstance(stop, (list, tuple)):
             stop = [stop]
+        stop = cap_stop_sequences(list(stop), self.max_stop_sequences, eos)
         # Tasks pass tools as a JSON string: gen_kwargs are grouped by value, and a
         # list of dicts isn't hashable (requests with different tools would merge).
         tools = gen_kwargs.pop("tools", None)
@@ -314,7 +359,7 @@ class LocalChatCompletion(LocalCompletionsAPI):
             "model": self.model,
             "max_tokens": max_tokens,
             "temperature": temperature,
-            "stop": stop[:4],
+            "stop": stop,
             "seed": seed,
             **gen_kwargs,
         }

@@ -1,0 +1,71 @@
+"""local-chat-completions: what a reasoning that never closed answers, and replaying it."""
+
+import json
+
+import pytest
+
+from lm_eval.api.multi_turn import MultiTurnState
+from lm_eval.api.task import ConfigurableTask
+from lm_eval.models.openai_completions import LocalChatCompletion
+
+
+URL = "http://localhost:1/v1/chat/completions"
+THINK = {"think_start_token": "<think>", "think_end_token": "</think>"}
+
+
+def chat(**kwargs) -> LocalChatCompletion:
+    return LocalChatCompletion(
+        base_url=URL, model="m", tokenizer_backend=None, **THINK, **kwargs
+    )
+
+
+def test_unfinished_reasoning_is_kept_by_default_and_can_answer_empty():
+    cut = "<think>the answer is 4"
+    assert chat()._after_reasoning(cut, []) == cut
+    assert chat(unfinished_reasoning="empty")._after_reasoning(cut, []) == ""
+    closed = "<think>hm</think>4"
+    assert chat(unfinished_reasoning="empty")._after_reasoning(closed, []) == "4"
+    # an answer without any reasoning field is an answer
+    assert chat(unfinished_reasoning="empty")._after_reasoning("4", []) == "4"
+
+
+def test_replayed_reasoning_returns_with_its_answer_in_a_multi_turn_history():
+    lm = chat(replay_reasoning=True)
+    answer = lm._after_reasoning("<think>two and two</think>4", [])
+    assert answer == "4"
+    state = MultiTurnState(doc={}, chat_template=lm.apply_chat_template)
+    task = ConfigurableTask.__new__(ConfigurableTask)
+    task.should_stop = lambda *args: False
+    task.next_user_turn = lambda doc, history, turn: "next"
+    task.multiturn_next_request(state)
+    task.multiturn_consume_response(state, answer)
+    prompt, _ = task.multiturn_next_request(state)
+    assert json.loads(prompt.prompt)[1] == {
+        "role": "assistant",
+        "content": "4",
+        "reasoning_content": "two and two",
+    }
+
+
+def test_without_replay_the_history_holds_the_answer_only():
+    lm = chat()
+    answer = lm._after_reasoning("<think>two and two</think>4", [])
+    prompt = lm.apply_chat_template([{"role": "assistant", "content": answer}])
+    assert json.loads(prompt.prompt) == [{"role": "assistant", "content": "4"}]
+
+
+@pytest.mark.parametrize(
+    "kwargs", [{"replay_reasoning": True}, {"unfinished_reasoning": "empty"}]
+)
+def test_both_need_the_think_tokens(kwargs):
+    with pytest.raises(ValueError, match="think_start_token"):
+        LocalChatCompletion(base_url=URL, model="m", tokenizer_backend=None, **kwargs)
+
+
+def test_chat_trims_stop_sequences_like_completions():
+    payload = chat()._create_payload(
+        [{"role": "user", "content": "q"}],
+        generate=True,
+        gen_kwargs={"until": ["a", "bb", "c", "d", "xa"]},
+    )
+    assert payload["stop"] == ["a", "bb", "c", "d"]

@@ -1277,6 +1277,10 @@ class TemplateAPI(TemplateLM):
 
         return re_ord.get_original(res)
 
+    def _after_reasoning(self, text: str, until) -> str:
+        """The answer in a generation of a run with a reasoning close."""
+        return postprocess_generated_text(text, until, self.think_end_token)
+
     def _sent_gen_kwargs(self, gen_kwargs: dict) -> dict:
         """The generation kwargs sent to the server. With a reasoning close known, the
         task's stop sequences stay behind: they often occur inside the reasoning (e.g.
@@ -1608,9 +1612,7 @@ class TemplateAPI(TemplateLM):
         if self.think_end_token:
             # Strip the reasoning, then apply the task stops held back from the server.
             res = [
-                postprocess_generated_text(
-                    text, instance.args[1].get("until"), self.think_end_token
-                )
+                self._after_reasoning(text, instance.args[1].get("until"))
                 for text, instance in zip(res, instances, strict=True)
             ]
             for text, instance in zip(res, instances, strict=True):
