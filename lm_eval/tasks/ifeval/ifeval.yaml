@@ -1,6 +1,9 @@
 task: ifeval
 dataset_path: google/IFEval
 dataset_name: null
+dataset_kwargs:
+  # Pinned: on main, datasets<5 crashes on the dataset viewer's 'Json' feature type; this commit has identical data.
+  revision: 193ae952ec892316cf21fb5d8cbb704e811fe873
 output_type: generate_until
 test_split: train
 num_fewshot: 0
