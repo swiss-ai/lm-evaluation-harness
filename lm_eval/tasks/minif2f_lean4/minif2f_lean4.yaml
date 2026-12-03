@@ -1,0 +1,19 @@
+group: minif2f_lean4
+task:
+  - minif2f_lean4_test
+  - minif2f_lean4_valid
+aggregate_metric_list:
+  - metric: pass_at_1
+    aggregation: mean
+    weight_by_size: true
+  - metric: pass_at_32
+    aggregation: mean
+    weight_by_size: true
+  - metric: pass_at_1_gym_compat
+    aggregation: mean
+    weight_by_size: true
+  - metric: pass_at_32_gym_compat
+    aggregation: mean
+    weight_by_size: true
+metadata:
+  version: 1.0
