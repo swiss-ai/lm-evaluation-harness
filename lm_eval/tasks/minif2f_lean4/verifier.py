@@ -51,24 +51,26 @@ _DECL_START_RE = re.compile(
     r"(theorem|example)\b(?:\s+([^\s:({\[]+))?"
 )
 _FORBIDDEN_PROOF_CONSTRUCT_RE = re.compile(
-    r"(?<![A-Za-z_])axiom(?![\w'])"
-    r"|\bnative_decide\b"
-    r"|\bsorryAx\b"
+    r"axiom(?![\w'])"
+    r"|native_decide(?!\w)"
+    r"|sorryAx(?!\w)"
     r"|@\[[^\]]*\b(?:implemented_by|extern)\b",
     re.MULTILINE,
 )
 # Syntax extensions and metaprogramming. Either can change how later code is read
 # or tamper with the checks that run after the model's code.
+# No pattern may depend on what precedes a keyword: Lean can end a token right
+# before it, as in ``0xfmacro_rules`` (the number ``0xf``, then a command).
 _FORBIDDEN_META_RE = re.compile(
-    r"(?<![A-Za-z_])(?:macro|macro_rules|notation|notation3|infix|infixl|infixr|prefix"
+    r"(?:macro|macro_rules|notation|notation3|infix|infixl|infixr|prefix"
     r"|postfix|syntax|declare_syntax_cat|binder_predicate|elab|elab_rules|run_cmd"
     r"|run_tac|run_elab|run_meta|by_elab|initialize|builtin_initialize|simproc"
     r"|simproc_decl|dsimproc|dsimproc_decl|dbg_trace|declare_\w+|register_\w+)(?![\w'])"
-    r"|(?<![A-Za-z_])Lean(?![\w'])"
+    r"|Lean(?![\w'])"
     r"|#eval(?![\w'])"
-    r"|\bdebug\.skipKernelTC\b"
+    r"|debug\.skipKernelTC"
     # Interpolated strings can nest quotes, which would confuse comment stripping.
-    r"|(?<![A-Za-z_])(?:s|m|f|println|IO\.println)!\s*\""
+    r"|(?:s|m|f|println)!\s*\""
 )
 _CHAR_LITERAL_RE = re.compile(r"'(?:\\(?:x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|.)|[^'\\\n])'")
 _RAW_STRING_RE = re.compile(r'r(#*)".*?"\1', re.DOTALL)

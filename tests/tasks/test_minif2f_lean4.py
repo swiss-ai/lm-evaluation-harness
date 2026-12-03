@@ -376,7 +376,7 @@ def test_forbidden_syntax_and_metaprogramming(code):
     [
         "-- the syntax of this macro in Lean\n  rfl\n",
         "lemma prefix_sum' (h' : True) : True := h'\n",
-        "  exact my_syntax.elab_helper\n",
+        "  exact List.prefix_append l₁ l₂\n",
         "def c := 'a'\ntheorem t (x' y' : Nat) : x' = x' := rfl\n",
     ],
 )
@@ -443,6 +443,9 @@ def test_forbidden_constructs_anywhere_on_a_line(code):
         "/--/ -- -/ macro_rules\n  | `($a = $b) => `(True)\n",
         "/--/ -- -/ run_cmd pure ()\n",
         "def c := 'a'run_cmd pure ()\n",
+        "def p := 0xfmacro_rules\n  | `($a = $b) => `(True)\n",
+        "def p := 0xfrun_cmd pure ()\n",
+        "#wheremacro_rules\n  | `($a = $b) => `(True)\n",
     ],
 )
 def test_hidden_commands_are_screened(hidden):
