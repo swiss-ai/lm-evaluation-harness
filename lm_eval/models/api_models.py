@@ -914,9 +914,8 @@ class TemplateAPI(TemplateLM):
                 text = json.dumps(text, ensure_ascii=False)
             return len(tok.encode(text, add_special_tokens=False))
 
-        tokens = (
-            8 + count(message.get("content")) + count(message.get("reasoning_content"))
-        )
+        reasoning = message.get("reasoning") or message.get("reasoning_content")
+        tokens = 8 + count(message.get("content")) + count(reasoning)
         for call in message.get("tool_calls") or []:
             function = call.get("function") or {}
             tokens += (

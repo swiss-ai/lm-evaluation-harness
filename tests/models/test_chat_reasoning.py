@@ -6,7 +6,7 @@ import pytest
 
 from lm_eval.api.multi_turn import MultiTurnState
 from lm_eval.api.task import ConfigurableTask
-from lm_eval.models.openai_completions import LocalChatCompletion
+from lm_eval.models.openai_completions import TOOL_CALLS_MARKER, LocalChatCompletion
 
 
 URL = "http://localhost:1/v1/chat/completions"
@@ -69,3 +69,23 @@ def test_chat_trims_stop_sequences_like_completions():
         gen_kwargs={"until": ["a", "bb", "c", "d", "xa"]},
     )
     assert payload["stop"] == ["a", "bb", "c", "d"]
+
+
+def test_tool_calls_without_content_add_no_text_before_the_marker():
+    calls = [{"function": {"name": "f", "arguments": "{}"}}]
+    text = chat()._message_text(
+        {"content": None, "reasoning": "r", "tool_calls": calls}
+    )
+    assert text == f"<think>r</think>{TOOL_CALLS_MARKER}{json.dumps(calls)}"
+
+
+@pytest.mark.parametrize("field", ["reasoning", "reasoning_content"])
+def test_history_reasoning_counts_towards_the_prompt(field):
+    class Words:
+        def encode(self, text, add_special_tokens=False):
+            return text.split()
+
+    lm = chat()
+    lm.tokenizer = Words()
+    message = {"role": "assistant", "content": "four", field: "two and two"}
+    assert lm._chat_message_tokens(message) == 8 + 1 + 3

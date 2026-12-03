@@ -404,7 +404,7 @@ class LocalChatCompletion(LocalCompletionsAPI):
         reasoning = message.get("reasoning") or message.get("reasoning_content")
         if reasoning and self.think_end_token:
             text = (
-                f"{self.think_start_token or ''}{reasoning}{self.think_end_token}{text}"
+                f"{self.think_start_token or ''}{reasoning}{self.think_end_token}{text or ''}"
                 if text or message.get("tool_calls")
                 else f"{self.think_start_token or ''}{reasoning}"
             )
