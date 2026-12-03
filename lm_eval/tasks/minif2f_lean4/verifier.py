@@ -6,8 +6,11 @@ Supports two verdicts side by side on every model completion:
   (untruncated ``sorry`` detection, missing-``env`` rejection, fixed proof
   extraction for ``let :=`` / helper lemmas / inline ``by`` / unclosed fences,
   forbidden construct screening for ``axiom`` / ``native_decide`` / ``sorryAx``
-  / ``@[implemented_by]`` / ``@[extern]``) plus a ``#print axioms`` check
+  / ``@[implemented_by]`` / ``@[extern]``) plus an axiom check
   requiring only ``propext``, ``Classical.choice``, and ``Quot.sound``.
+  Model code may not extend Lean's syntax or run metaprograms, and the proved
+  theorem must have the same type as the dataset statement elaborated before
+  any model code.
 - ``gym_compat`` (historical Method 1 parity): reproduces pre-0012 NeMo-Gym
   ``math_formal_lean`` (``app.py`` + ``kimina_lean_client.py`` with 1,000-char
   output truncation and no axiom/forbidden-construct check) for apples-to-apples
@@ -22,6 +25,7 @@ import logging
 import math
 import os
 import re
+import secrets
 import time
 import urllib.error
 import urllib.request
@@ -47,12 +51,29 @@ _DECL_START_RE = re.compile(
     r"(theorem|example)\b(?:\s+([^\s:({\[]+))?"
 )
 _FORBIDDEN_PROOF_CONSTRUCT_RE = re.compile(
-    r"(?:^|\n)\s*(?:(?:private|protected|noncomputable|unsafe)\s+)*axiom\b"
-    r"|\bnative_decide\b"
-    r"|\bsorryAx\b"
+    r"axiom(?![\w'])"
+    r"|native_decide(?!\w)"
+    r"|sorryAx(?!\w)"
     r"|@\[[^\]]*\b(?:implemented_by|extern)\b",
     re.MULTILINE,
 )
+# Syntax extensions and metaprogramming. Either can change how later code is read
+# or tamper with the checks that run after the model's code.
+# No pattern may depend on what precedes a keyword: Lean can end a token right
+# before it, as in ``0xfmacro_rules`` (the number ``0xf``, then a command).
+_FORBIDDEN_META_RE = re.compile(
+    r"(?:macro|macro_rules|notation|notation3|infix|infixl|infixr|prefix"
+    r"|postfix|syntax|declare_syntax_cat|binder_predicate|elab|elab_rules|run_cmd"
+    r"|run_tac|run_elab|run_meta|by_elab|initialize|builtin_initialize|simproc"
+    r"|simproc_decl|dsimproc|dsimproc_decl|dbg_trace|declare_\w+|register_\w+)(?![\w'])"
+    r"|Lean(?![\w'])"
+    r"|#eval(?![\w'])"
+    r"|debug\.skipKernelTC"
+    # Interpolated strings can nest quotes, which would confuse comment stripping.
+    r"|(?:s|m|f|println)!\s*\""
+)
+_CHAR_LITERAL_RE = re.compile(r"'(?:\\(?:x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|.)|[^'\\\n])'")
+_RAW_STRING_RE = re.compile(r'r(#*)".*?"\1', re.DOTALL)
 _SORRY_WORD_RE = re.compile(r"\bsorry\b", re.IGNORECASE)
 _SORRY_STRICT_RE = re.compile(r"\bsorry(?:Ax)?\b", re.IGNORECASE)
 
@@ -162,9 +183,7 @@ def extract_proof_only_legacy(lean_code: str) -> str:
     return "\n".join(proof_lines).rstrip()
 
 
-def build_proof_gym_compat(
-    generation: str, header: str, formal_statement: str
-) -> str:
+def build_proof_gym_compat(generation: str, header: str, formal_statement: str) -> str:
     """Build a Lean 4 proof using exact pre-0012 NeMo-Gym logic."""
     cleaned = clean_formal_generation_legacy(generation)
     proof_part = extract_proof_only_legacy(cleaned)
@@ -208,10 +227,25 @@ def _strip_lean_comments(code: str) -> str:
                     in_string = False
                 i += 1
         else:
-            if ch == "/" and nxt == "-":
+            literal = None
+            j = i - 1
+            while j >= 0 and code[j] in "!?":
+                j -= 1
+            after_ident = j >= 0 and (code[j].isalnum() or code[j] in "_'")
+            if ch == "'" and not after_ident:
+                literal = _CHAR_LITERAL_RE.match(code, i)
+            elif ch == "r" and not after_ident:
+                literal = _RAW_STRING_RE.match(code, i)
+            elif ch == "«":
+                literal = re.compile(r"«[^»\n]*»").match(code, i)
+            if literal:
+                out.append(literal.group(0))
+                i = literal.end()
+            elif ch == "/" and nxt == "-":
                 block_depth = 1
-                out.append("  ")
-                i += 2
+                width = 3 if code[i + 2 : i + 3] in ("-", "!") else 2
+                out.append(" " * width)
+                i += width
             elif ch == "-" and nxt == "-":
                 while i < n and code[i] != "\n":
                     out.append(" ")
@@ -228,8 +262,15 @@ def _strip_lean_comments(code: str) -> str:
 
 def find_forbidden_construct(code: str) -> str | None:
     """Return the first forbidden construct outside Lean comments, if any."""
-    stripped = _strip_lean_comments(code)
+    return _match_forbidden(_strip_lean_comments(code))
+
+
+def _match_forbidden(stripped: str) -> str | None:
+    """Return the first forbidden construct in already comment-stripped code."""
     match = _FORBIDDEN_PROOF_CONSTRUCT_RE.search(stripped)
+    if match is None:
+        # «Lean» names the same thing as Lean.
+        match = _FORBIDDEN_META_RE.search(stripped.replace("«", "").replace("»", ""))
     return match.group(0).strip() if match else None
 
 
@@ -384,7 +425,9 @@ def _find_theorem_assign_offset(code_from_header: str) -> int | None:
         if depth == 0:
             if (
                 stripped[i : i + 3] == "let"
-                and (i == 0 or not (stripped[i - 1].isalnum() or stripped[i - 1] in "_'"))
+                and (
+                    i == 0 or not (stripped[i - 1].isalnum() or stripped[i - 1] in "_'")
+                )
                 and (
                     i + 3 == n
                     or not (stripped[i + 3].isalnum() or stripped[i + 3] in "_'")
@@ -469,16 +512,19 @@ def build_proof_strict(
 
     Returns ``(full_proof_code, forbidden_construct_or_none)``.
     """
-    cleaned = clean_formal_generation_strict(generation)
+    # Lean receives the comment-stripped code, the same text that is screened below.
+    # If stripping misreads something, Lean cannot see what the screen did not.
+    cleaned = _strip_lean_comments(clean_formal_generation_strict(generation))
     helpers, proof_part = split_helpers_and_proof(
         cleaned, formal_statement=formal_statement or None
     )
-    forbidden = find_forbidden_construct(helpers + "\n" + proof_part)
+    # Not stripped a second time: that could hide text which Lean will receive.
+    forbidden = _match_forbidden(helpers + "\n" + proof_part)
     return header + helpers + formal_statement + proof_part, forbidden
 
 
 # ---------------------------------------------------------------------------
-# Kimina response evaluation (both gym_compat and strict) + #print axioms
+# Kimina response evaluation (both gym_compat and strict)
 # ---------------------------------------------------------------------------
 
 
@@ -523,7 +569,7 @@ def evaluate_kimina_response_gym_compat(
 
 
 def evaluate_kimina_response_strict(result: dict[str, Any]) -> tuple[bool, str]:
-    """Patch-0012 hardened verdict on a Kimina ``ReplResponse`` (before axioms check)."""
+    """Patch-0012 hardened verdict on a Kimina ``ReplResponse`` (before statement and axiom check)."""
     error = result.get("error")
     if error:
         status = "timeout" if "timed out" in str(error) else "error"
@@ -552,53 +598,82 @@ def evaluate_kimina_response_strict(result: dict[str, Any]) -> tuple[bool, str]:
     return True, "completed"
 
 
-def opened_namespaces(header: str) -> set[str]:
-    """Top-level namespaces opened by ``open ...`` lines in ``header``."""
-    spaces: set[str] = set()
-    for line in re.findall(r"^open\s+(?!scoped\b)(.*)", header, re.MULTILINE):
-        line = re.sub(r"--.*|\(.*?\)|\b(?:hiding|renaming)\b.*", "", line)
-        if not re.search(r"\bin\s*$", line):
-            spaces.update(line.split())
-    return spaces
+# ---------------------------------------------------------------------------
+# Statement check: the proved theorem must be the dataset theorem
+# ---------------------------------------------------------------------------
 
 
-def _qualify_axiom(axiom: str, spaces: set[str]) -> str:
-    for space in sorted(spaces):
-        if f"{space}.{axiom}" in ALLOWED_AXIOMS:
-            return f"{space}.{axiom}"
-    return axiom
+STATEMENT_MISMATCH = "statement_mismatch"
 
 
-def check_axioms_output(
-    result: dict[str, Any], theorem_name: str, header: str
+def build_statement_check(
+    proof_code: str, header: str, formal_statement: str, theorem_name: str
+) -> tuple[str, str]:
+    """Wrap a strict proof so Lean compares its theorem with the dataset statement.
+
+    The dataset statement is declared as an ``axiom`` between the header and the
+    model's code, so nothing the model writes can affect how it is read. After
+    the proof, Lean checks that both types are definitionally equal, then
+    collects the theorem's axioms.
+
+    Returns ``(code, marker)``. If the types match, Lean logs one message made of
+    ``marker`` followed by the axiom names. The marker is random, so model code
+    cannot print a matching message.
+    """
+    if not proof_code.startswith(header):
+        raise ValueError(f"Proof for {theorem_name} does not start with the header")
+    signature, found = re.subn(r":=\s*by\s*$", "", formal_statement)
+    reference = f"{theorem_name}__canonical"
+    signature, renamed = re.subn(
+        rf"^theorem\s+{re.escape(theorem_name)}(?![\w'])",
+        f"axiom {reference}",
+        signature,
+    )
+    if not (found and renamed):
+        raise ValueError(
+            f"Expected 'theorem {theorem_name} ... := by', got {formal_statement!r}"
+        )
+
+    marker = f"statement-ok-{secrets.token_hex(8)}"
+    check = f"""run_cmd _root_.Lean.Elab.Command.liftTermElabM do
+  let env ← (_root_.Lean.MonadEnv.getEnv :
+      _root_.Lean.Elab.Term.TermElabM _root_.Lean.Environment)
+  match env.find? `{reference}, env.find? `{theorem_name} with
+  | .some expected, .some proved =>
+    unless ← _root_.Lean.Meta.isDefEq expected.type proved.type do
+      throwError "{STATEMENT_MISMATCH}"
+    let axioms ← _root_.Lean.collectAxioms `{theorem_name}
+    _root_.Lean.logInfo
+      (_root_.String.intercalate " " ("{marker}" :: axioms.toList.map (fun n => n.toString)))
+  | _, _ => throwError "{STATEMENT_MISMATCH}: declaration not found"
+"""
+    code = (
+        f"{header}{signature.rstrip()}\n\n{proof_code[len(header) :].rstrip()}\n\n"
+        f"{check}"
+    )
+    return code, marker
+
+
+def check_statement_output(
+    result: dict[str, Any], marker: str
 ) -> tuple[bool, str, tuple[str, ...]]:
-    """Parse ``#print axioms <theorem_name>`` from a Kimina response."""
+    """Verdict on a :func:`build_statement_check` response: statement and axioms."""
+    response = result.get("response") or {}
+    messages = response.get("messages") or []
+    data = [(m.get("severity"), str(m.get("data", ""))) for m in messages]
+    if any(sev == "error" and STATEMENT_MISMATCH in text for sev, text in data):
+        return False, STATEMENT_MISMATCH, ()
     ok, status = evaluate_kimina_response_strict(result)
     if not ok:
         return False, f"axiom_check_{status}", ()
-
-    response = result.get("response") or {}
-    messages = response.get("messages") or []
-    combined = "\n".join(str(m.get("data", "")) for m in messages)
-    spaces = opened_namespaces(header)
-
-    match = re.search(
-        rf"'{re.escape(theorem_name)}' depends on axioms: \[(.*?)\]",
-        combined,
-        re.DOTALL,
-    )
-    if match:
-        raw_axioms = [a.strip() for a in match.group(1).split(",") if a.strip()]
-        resolved = tuple(
-            a if a in ALLOWED_AXIOMS else _qualify_axiom(a, spaces) for a in raw_axioms
-        )
-        if set(resolved) <= ALLOWED_AXIOMS:
-            return True, "proved", resolved
-        return False, "disallowed_axioms", resolved
-
-    if f"'{theorem_name}' does not depend on any axioms" in combined:
-        return True, "proved", ()
-    return False, "no_axiom_report", ()
+    for _, text in data:
+        words = text.split()
+        if words and words[0] == marker:
+            axioms = tuple(words[1:])
+            if set(axioms) <= ALLOWED_AXIOMS:
+                return True, "proved", axioms
+            return False, "disallowed_axioms", axioms
+    return False, "no_statement_check", ()
 
 
 # ---------------------------------------------------------------------------
@@ -733,10 +808,12 @@ class KiminaVerifier:
 
         axioms = ()
         if strict_ok:
-            axiom_code = proof_strict.rstrip() + f"\n\n#print axioms {name}\n"
-            axiom_result = self._post_check(axiom_code, f"{name}-{sample_idx}-axioms")
-            strict_ok, strict_status, axioms = check_axioms_output(
-                axiom_result, name, header
+            check_code, marker = build_statement_check(
+                proof_strict, header, formal_statement, name
+            )
+            check_result = self._post_check(check_code, f"{name}-{sample_idx}-axioms")
+            strict_ok, strict_status, axioms = check_statement_output(
+                check_result, marker
             )
 
         return SampleVerdict(
@@ -760,8 +837,7 @@ class KiminaVerifier:
         workers = max(1, min(max_workers, len(generations)))
         if workers == 1:
             return [
-                self.verify_sample(doc, gen, idx)
-                for idx, gen in enumerate(generations)
+                self.verify_sample(doc, gen, idx) for idx, gen in enumerate(generations)
             ]
         verdicts: list[SampleVerdict | None] = [None] * len(generations)
         with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:

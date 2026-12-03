@@ -1,6 +1,6 @@
 """Task utilities for ``minif2f_lean4`` (corrected miniF2F on Lean v4.34.0 + Kimina).
 
-Logs both hardened ``strict`` metrics (patch 0012 + ``#print axioms``) and
+Logs both hardened ``strict`` metrics (patch 0012 + statement and axiom check) and
 historical ``gym_compat`` metrics (pre-0012 Method 1 parity) side by side on
 the same model completions using the unbiased ``pass@k`` estimator.
 """

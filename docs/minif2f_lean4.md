@@ -18,8 +18,18 @@ Every completion is scored under two verifier regimes in a single pass (reusing 
 
 | Metric family | Verifier behavior | Purpose |
 |---|---|---|
-| `pass_at_{1,2,4,8,16,32}`, `sample_success` (**strict**) | NeMo-Gym patch `0012` (untruncated `sorry` detection, missing-`env` rejection, fixed proof extraction for `let :=`, helper lemmas, inline `by`, unclosed fences, forbidden construct blocking for `axiom`/`native_decide`/`sorryAx`/`@[implemented_by]`/`@[extern]`) **plus** `#print axioms` requiring only `{propext, Classical.choice, Quot.sound}` | Clean, un-cheatable benchmark score |
+| `pass_at_{1,2,4,8,16,32}`, `sample_success` (**strict**) | NeMo-Gym patch `0012` (untruncated `sorry` detection, missing-`env` rejection, fixed proof extraction for `let :=`, helper lemmas, inline `by`, unclosed fences, forbidden construct blocking for `axiom`/`native_decide`/`sorryAx`/`@[implemented_by]`/`@[extern]`, syntax extensions and metaprogramming) **plus** an axiom check requiring only `{propext, Classical.choice, Quot.sound}`, **plus** the statement check below | Hardened benchmark score |
 | `pass_at_{1,2,4,8,16,32}_gym_compat`, `sample_success_gym_compat` (**gym_compat**) | Pre-0012 NeMo-Gym `math_formal_lean` (`app.py` + 1,000-char stdout truncation, no `#print axioms` or forbidden-construct check) | Apples-to-apples comparison against historical GRPO runs (e.g. `SFT v0.2` baseline 39.36% test / 46.93% valid and `grpo200`) |
+
+### Statement check (`strict`)
+
+Model code placed before the theorem can change what the theorem's text means; for example, `macro_rules` can read every `a = b` as `True`. `strict` therefore:
+
+1. rejects syntax extensions (`macro`, `macro_rules`, `notation`, `syntax`, `elab`, ...) and metaprogramming (`run_cmd`, `run_tac`, `#eval`, any use of the `Lean` namespace, ...; a name ending in such a word, like `my_syntax`, is rejected too), and sends Lean the comment-stripped code that was screened, so comments cannot hide a command;
+2. declares the dataset statement as an `axiom` before the model's code, and has Lean check after the proof that the proved theorem has a definitionally equal type (status `statement_mismatch` otherwise);
+3. collects the theorem's axioms in that same check and reports them in a message tagged with a random marker, so text printed by model code is not trusted.
+
+The check runs in the same Lean file as the model's code, so steps 2 and 3 rely on the blocklist in step 1. It is not a substitute for verification in a separate process. Lean also still executes model code on the Kimina host (`gym_compat` applies no screening), so treat that host as running untrusted code.
 
 All `pass@k` values use the unbiased estimator $1 - \binom{n-c}{k}/\binom{n}{k}$.
 
@@ -37,6 +47,7 @@ All `pass@k` values use the unbiased estimator $1 - \binom{n-c}{k}/\binom{n}{k}$
 ## Running
 
 ### Against Existing vLLM + Kimina Endpoints
+
 ```bash
 export KIMINA_URL=http://127.0.0.1:8100
 lm_eval \

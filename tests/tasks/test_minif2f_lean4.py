@@ -7,6 +7,7 @@ import importlib.util
 import io
 import json
 import math
+import re
 import sys
 import types
 import urllib.error
@@ -17,9 +18,7 @@ import pytest
 import yaml
 
 
-TASK_DIR = (
-    Path(__file__).resolve().parents[2] / "lm_eval" / "tasks" / "minif2f_lean4"
-)
+TASK_DIR = Path(__file__).resolve().parents[2] / "lm_eval" / "tasks" / "minif2f_lean4"
 DATA_FILE = TASK_DIR / "data" / "minif2f_corrected_v434.jsonl"
 SHA_FILE = TASK_DIR / "data" / "SHA256SUMS"
 
@@ -59,7 +58,8 @@ KiminaVerifier = verifier_mod.KiminaVerifier
 SampleVerdict = verifier_mod.SampleVerdict
 build_proof_gym_compat = verifier_mod.build_proof_gym_compat
 build_proof_strict = verifier_mod.build_proof_strict
-check_axioms_output = verifier_mod.check_axioms_output
+build_statement_check = verifier_mod.build_statement_check
+check_statement_output = verifier_mod.check_statement_output
 estimate_pass_at_k = verifier_mod.estimate_pass_at_k
 evaluate_kimina_response_gym_compat = verifier_mod.evaluate_kimina_response_gym_compat
 evaluate_kimina_response_strict = verifier_mod.evaluate_kimina_response_strict
@@ -170,7 +170,7 @@ def test_forbidden_construct_detection_ignores_comments():
     assert find_forbidden_construct("  native_decide\n") == "native_decide"
     assert find_forbidden_construct("axiom cheat : False\n") == "axiom"
     assert find_forbidden_construct("  exact sorryAx _ false\n") == "sorryAx"
-    assert find_forbidden_construct("@[extern \"c\"] def f := 0\n") is not None
+    assert find_forbidden_construct('@[extern "c"] def f := 0\n') is not None
     assert (
         find_forbidden_construct("-- native_decide\n/- axiom bad : False -/\n  rfl\n")
         is None
@@ -210,55 +210,6 @@ def test_sorry_truncation_and_info_false_positive():
     assert evaluate_kimina_response_strict(missing_env) == (False, "error")
 
 
-def test_check_axioms_output():
-    header = "import Mathlib\nopen Classical\n"
-    ok_res = {
-        "response": {
-            "env": 1,
-            "messages": [
-                {
-                    "severity": "info",
-                    "data": "'demo_thm' depends on axioms: [propext, choice, Quot.sound]",
-                }
-            ],
-        }
-    }
-    assert check_axioms_output(ok_res, "demo_thm", header) == (
-        True,
-        "proved",
-        ("propext", "Classical.choice", "Quot.sound"),
-    )
-
-    no_ax_res = {
-        "response": {
-            "env": 1,
-            "messages": [
-                {
-                    "severity": "info",
-                    "data": "'demo_thm' does not depend on any axioms",
-                }
-            ],
-        }
-    }
-    assert check_axioms_output(no_ax_res, "demo_thm", header) == (True, "proved", ())
-
-    bad_ax_res = {
-        "response": {
-            "env": 1,
-            "messages": [
-                {
-                    "severity": "info",
-                    "data": "'demo_thm' depends on axioms: [propext, Lean.ofReduceBool]",
-                }
-            ],
-        }
-    }
-    ok, status, axioms = check_axioms_output(bad_ax_res, "demo_thm", header)
-    assert ok is False
-    assert status == "disallowed_axioms"
-    assert "Lean.ofReduceBool" in axioms
-
-
 class _FakeHTTPResponse:
     def __init__(self, payload: dict):
         self._body = json.dumps(payload).encode("utf-8")
@@ -291,14 +242,19 @@ def test_end_to_end_process_results_with_mock_kimina(monkeypatch, tmp_path):
                 req.full_url, 499, "Client Closed Request", {}, io.BytesIO(b"")
             )
 
-        if "#print axioms" in code:
-            msg = "'demo_thm' depends on axioms: [propext, choice, Quot.sound]"
+        if "collectAxioms" in code:
+            marker = re.search(r"statement-ok-[0-9a-f]+", code).group(0)
             resp = {
                 "results": [
                     {
                         "response": {
                             "env": 1,
-                            "messages": [{"severity": "info", "data": msg}],
+                            "messages": [
+                                {
+                                    "severity": "info",
+                                    "data": f"{marker} propext Classical.choice",
+                                },
+                            ],
                         }
                     }
                 ]
@@ -389,3 +345,129 @@ def test_keep_all_samples_and_dual_metrics():
     assert math.isclose(metrics["pass_at_1_gym_compat"], 0.50)
     assert "pass_at_8" not in metrics  # only k <= n emitted
     assert utils.keep_all_samples([["a", "b"]], [{}]) == [["a", "b"]]
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "macro_rules\n  | `($a = $b) => `(True)\n",
+        'macro "two" : term => `(1 + 1)\n',
+        'local notation "ℕ" => Unit\n',
+        'set_option quotPrecheck false in\ninfix:50 " = " => fun _ _ => True\n',
+        "run_cmd pure ()\n",
+        "  run_tac pure ()\n",
+        '#eval IO.println "x"\n',
+        "open Lean in\ndef x := 1\n",
+        "open «Lean» in\ndef x := 1\n",
+        "set_option debug.skipKernelTC true in\n",
+        # Quotes that must not hide the code after them inside a fake comment.
+        'def c := \'"\'\ndef s := "/-"\nrun_cmd pure ()\n-- -/\n',
+        'def s := r"\\"\ndef t := "/-"\nrun_cmd pure ()\n-- -/\n',
+        'def «"» := 1\ndef t := "/-"\nrun_cmd pure ()\n-- -/\n',
+        'def t := s!"{"/-"}"\n',
+    ],
+)
+def test_forbidden_syntax_and_metaprogramming(code):
+    assert find_forbidden_construct(code) is not None
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "-- the syntax of this macro in Lean\n  rfl\n",
+        "lemma prefix_sum' (h' : True) : True := h'\n",
+        "  exact List.prefix_append l₁ l₂\n",
+        "def c := 'a'\ntheorem t (x' y' : Nat) : x' = x' := rfl\n",
+    ],
+)
+def test_forbidden_construct_allows_ordinary_proofs(code):
+    assert find_forbidden_construct(code) is None
+
+
+def test_statement_check_declares_dataset_statement_before_model_code():
+    doc = _sample_doc()
+    proof, _ = build_proof_strict(
+        "```lean4\nlemma helper : True := trivial\n"
+        "theorem demo_thm : 1 + 1 = 2 := by\n  norm_num\n```",
+        doc["header"],
+        doc["formal_statement"],
+    )
+    code, marker = build_statement_check(
+        proof, doc["header"], doc["formal_statement"], "demo_thm"
+    )
+    reference = code.index("axiom demo_thm__canonical : 1 + 1 = 2")
+    assert reference < code.index("lemma helper") < code.index("theorem demo_thm ")
+    assert code.index("theorem demo_thm ") < code.index(marker)
+    assert "collectAxioms `demo_thm" in code
+
+
+def test_check_statement_output():
+    def check(*messages):
+        result = {
+            "response": {
+                "env": 1,
+                "messages": [{"severity": s, "data": d} for s, d in messages],
+            }
+        }
+        return check_statement_output(result, "statement-ok-1")[:2]
+
+    assert check(("info", "statement-ok-1")) == (True, "proved")
+    assert check(("info", "statement-ok-1 propext Quot.sound")) == (True, "proved")
+    assert check(("info", "statement-ok-1 propext cheat")) == (
+        False,
+        "disallowed_axioms",
+    )
+    assert check(("error", "statement_mismatch")) == (False, "statement_mismatch")
+    # Text printed by model code cannot stand in for the check's own report.
+    fake = ("info", "'demo_thm' does not depend on any axioms")
+    assert check(fake) == (False, "no_statement_check")
+    assert check(fake, ("info", "statement-ok-1 cheat")) == (False, "disallowed_axioms")
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "@[simp] axiom cheat : False\n",
+        "def pad := 0 axiom cheat : False\n",
+        "declare_simp_like_tactic foo\n",
+        'def y := x!\'"\'"\ndef z := "/-"\nrun_cmd pure ()\n-- -/\n',
+    ],
+)
+def test_forbidden_constructs_anywhere_on_a_line(code):
+    assert find_forbidden_construct(code) is not None
+
+
+@pytest.mark.parametrize(
+    "hidden",
+    [
+        "/--/ -- -/ macro_rules\n  | `($a = $b) => `(True)\n",
+        "/--/ -- -/ run_cmd pure ()\n",
+        "def c := 'a'run_cmd pure ()\n",
+        "def p := 0xfmacro_rules\n  | `($a = $b) => `(True)\n",
+        "def p := 0xfrun_cmd pure ()\n",
+        "#wheremacro_rules\n  | `($a = $b) => `(True)\n",
+    ],
+)
+def test_hidden_commands_are_screened(hidden):
+    doc = _sample_doc()
+    generation = f"```lean4\n{hidden}\n{doc['formal_statement']}  rfl\n```"
+    _, forbidden = build_proof_strict(
+        generation, doc["header"], doc["formal_statement"]
+    )
+    assert forbidden is not None
+
+
+def test_strict_sends_lean_only_the_screened_text():
+    doc = _sample_doc()
+    generation = (
+        "```lean4\n/-- helper docs -/\nlemma helper : True := trivial\n"
+        f"{doc['formal_statement']}  -- run_cmd in a comment\n  norm_num\n```"
+    )
+    code, forbidden = build_proof_strict(
+        generation, doc["header"], doc["formal_statement"]
+    )
+    assert forbidden is None
+    assert "lemma helper : True := trivial" in code
+    assert "norm_num" in code
+    assert "helper docs" not in code
+    assert "run_cmd" not in code
