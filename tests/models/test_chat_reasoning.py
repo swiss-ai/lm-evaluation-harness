@@ -89,3 +89,13 @@ def test_history_reasoning_counts_towards_the_prompt(field):
     lm.tokenizer = Words()
     message = {"role": "assistant", "content": "four", field: "two and two"}
     assert lm._chat_message_tokens(message) == 8 + 1 + 3
+
+
+@pytest.mark.parametrize("special", [True, False])
+def test_chat_keeps_special_tokens_when_the_markers_are_special(special):
+    lm = chat()
+    lm.keep_special_tokens = special  # as derived from the tokenizer
+    payload = lm._create_payload(
+        [{"role": "user", "content": "q"}], generate=True, gen_kwargs={}
+    )
+    assert payload.get("skip_special_tokens") is (False if special else None)

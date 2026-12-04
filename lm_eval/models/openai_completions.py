@@ -361,6 +361,9 @@ class LocalChatCompletion(LocalCompletionsAPI):
             "temperature": temperature,
             "stop": stop,
             "seed": seed,
+            # reasoning markers made of special tokens (see TemplateAPI): without
+            # a server-side reasoning parser they come back in the content
+            **({"skip_special_tokens": False} if self.keep_special_tokens else {}),
             **gen_kwargs,
         }
         if tools:
