@@ -5,7 +5,14 @@ Each task is one direction, e.g. ``bouquet_eng_Latn-deu_Latn``, read from
 the job needs an HF token whose account has been granted access.
 """
 
-LANG_NAMES = {'deu_Latn': 'German', 'fra_Latn': 'French', 'ita_Latn': 'Italian', 'spa_Latn': 'Spanish', 'roh_Latn': 'Romansh', 'eng_Latn': 'English'}
+LANG_NAMES = {
+    "deu_Latn": "German",
+    "fra_Latn": "French",
+    "ita_Latn": "Italian",
+    "spa_Latn": "Spanish",
+    "roh_Latn": "Romansh",
+    "eng_Latn": "English",
+}
 
 
 def _lang_name(code):

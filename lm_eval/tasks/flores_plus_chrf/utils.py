@@ -10,8 +10,15 @@ import json
 import datasets
 from huggingface_hub import hf_hub_download
 
+
 REPO = "openlanguagedata/flores_plus"
-LANG_NAMES = {'deu_Latn': 'German', 'fra_Latn': 'French', 'ita_Latn': 'Italian', 'spa_Latn': 'Spanish', 'eng_Latn': 'English'}
+LANG_NAMES = {
+    "deu_Latn": "German",
+    "fra_Latn": "French",
+    "ita_Latn": "Italian",
+    "spa_Latn": "Spanish",
+    "eng_Latn": "English",
+}
 
 
 def _rows(lang):
@@ -25,7 +32,13 @@ def load_pair(**kwargs):
     src, tgt = _rows(src_lang), _rows(tgt_lang)
     ids = sorted(set(src) & set(tgt))
     rows = [
-        {"id": i, "source": src[i], "target": tgt[i], "src_lang": src_lang, "tgt_lang": tgt_lang}
+        {
+            "id": i,
+            "source": src[i],
+            "target": tgt[i],
+            "src_lang": src_lang,
+            "tgt_lang": tgt_lang,
+        }
         for i in ids
     ]
     return {"test": datasets.Dataset.from_list(rows)}

@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from lm_eval.api.task import ConfigurableTask
-from lm_eval.api.utils import Message
+
+
+if TYPE_CHECKING:
+    from lm_eval.api.utils import Message
 
 
 class MultiIF3TurnTask(ConfigurableTask):

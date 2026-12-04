@@ -9,13 +9,22 @@ import datasets
 import pyarrow.parquet as pq
 from huggingface_hub import hf_hub_download
 
+
 REPO = "facebook/flores"
-LANG_NAMES = {'deu_Latn': 'German', 'fra_Latn': 'French', 'ita_Latn': 'Italian', 'spa_Latn': 'Spanish', 'eng_Latn': 'English'}
+LANG_NAMES = {
+    "deu_Latn": "German",
+    "fra_Latn": "French",
+    "ita_Latn": "Italian",
+    "spa_Latn": "Spanish",
+    "eng_Latn": "English",
+}
 
 
 def _rows(lang):
     path = hf_hub_download(
-        REPO, f"data/language/{lang}/devtest-00000-of-00001.parquet", repo_type="dataset"
+        REPO,
+        f"data/language/{lang}/devtest-00000-of-00001.parquet",
+        repo_type="dataset",
     )
     t = pq.read_table(path, columns=["id", "sentence"]).to_pydict()
     return dict(zip(t["id"], t["sentence"]))
@@ -26,7 +35,13 @@ def load_pair(**kwargs):
     src, tgt = _rows(src_lang), _rows(tgt_lang)
     ids = sorted(set(src) & set(tgt))
     rows = [
-        {"id": i, "source": src[i], "target": tgt[i], "src_lang": src_lang, "tgt_lang": tgt_lang}
+        {
+            "id": i,
+            "source": src[i],
+            "target": tgt[i],
+            "src_lang": src_lang,
+            "tgt_lang": tgt_lang,
+        }
         for i in ids
     ]
     return {"test": datasets.Dataset.from_list(rows)}
