@@ -1,9 +1,11 @@
 """local-chat-completions: what a reasoning that never closed answers, and replaying it."""
 
 import json
+from unittest.mock import patch
 
 import pytest
 
+from lm_eval.api.instance import Instance
 from lm_eval.api.multi_turn import MultiTurnState
 from lm_eval.api.task import ConfigurableTask
 from lm_eval.models.openai_completions import TOOL_CALLS_MARKER, LocalChatCompletion
@@ -99,3 +101,51 @@ def test_chat_keeps_special_tokens_when_the_markers_are_special(special):
         [{"role": "user", "content": "q"}], generate=True, gen_kwargs={}
     )
     assert payload.get("skip_special_tokens") is (False if special else None)
+
+
+class WordTokenizer:
+    chat_template = None
+    eos_token = "</s>"  # noqa: S105
+
+    def encode(self, text, **kwargs):
+        return text.split()
+
+
+@pytest.mark.parametrize("concurrent", [1, 2])
+def test_a_prompt_that_fills_the_context_is_not_sent_and_flagged(concurrent):
+    lm = chat(
+        max_length=200,
+        clamp_gen_toks=True,
+        skip_overlong_prompts=True,
+        unfinished_reasoning="empty",
+        num_concurrent=concurrent,
+    )
+    lm.tokenizer, lm.tokenizer_backend = WordTokenizer(), "huggingface"
+    instances = [
+        Instance(
+            request_type="generate_until",
+            doc={},
+            arguments=(
+                lm.apply_chat_template([{"role": "user", "content": content}]),
+                {"until": []},
+            ),
+            idx=0,
+        )
+        for content in ("short", "long " * 300)
+    ]
+    sent = []
+
+    def respond(payload):
+        sent.append(payload["messages"][0]["content"])
+        return {"choices": [{"index": 0, "message": {"content": "4"}}]}
+
+    async def arespond(session, payload):
+        return respond(payload)
+
+    with patch.object(lm, "_post", respond), patch.object(lm, "_apost", arespond):
+        result = lm.generate_until(instances)
+
+    assert result == ["4", ""]
+    assert sent == ["short"]
+    flags = [i.length_info[0]["generation_prompt_too_long"] for i in instances]
+    assert flags == [0, 1]

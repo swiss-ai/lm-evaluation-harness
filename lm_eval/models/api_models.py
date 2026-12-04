@@ -966,9 +966,14 @@ class TemplateAPI(TemplateLM):
         if room < 1:
             # The prompt alone fills the context: sending 1 token would score a
             # silent non-answer, so leave the request to the server's clear 400.
+            fate = (
+                "not sent, answers empty"
+                if getattr(self, "skip_overlong_prompts", False)
+                else "sent unclamped"
+            )
             eval_logger.warning(
                 f"clamp_gen_toks: a prompt of ~{used} tokens leaves no room in the "
-                f"context of {self._context_limit}; sent unclamped."
+                f"context of {self._context_limit}; {fate}."
             )
             return
         self._n_clamped += 1

@@ -224,6 +224,14 @@ class LocalCompletionsAPI(TemplateAPI):
         return os.environ.get("OPENAI_API_KEY", "")
 
 
+# The choice key of a response made up for a prompt that was not sent.
+_UNSENT = "lm_eval_unsent"
+
+
+def _unsent_response() -> dict:
+    return {"choices": [{"index": 0, "message": {"content": ""}, _UNSENT: True}]}
+
+
 @register_model("local-chat-completions")
 class LocalChatCompletion(LocalCompletionsAPI):
     """
@@ -247,6 +255,9 @@ class LocalChatCompletion(LocalCompletionsAPI):
         # Send an answer's reasoning back (`reasoning`, vLLM's field) when the answer returns
         # in the history of a multi-turn task; the server's renderer must take it.
         replay_reasoning: bool = False,
+        # With clamp_gen_toks: a prompt that leaves no room in the context isn't sent;
+        # it answers empty, flagged generation_prompt_too_long.
+        skip_overlong_prompts: bool = False,
         **kwargs,
     ):
         super().__init__(
@@ -264,6 +275,7 @@ class LocalChatCompletion(LocalCompletionsAPI):
             )
         self.unfinished_reasoning = unfinished_reasoning
         self.replay_reasoning = bool(replay_reasoning)
+        self.skip_overlong_prompts = bool(skip_overlong_prompts)
         if (self.unfinished_reasoning == "empty" or self.replay_reasoning) and not (
             self.think_start_token and self.think_end_token
         ):
@@ -322,6 +334,28 @@ class LocalChatCompletion(LocalCompletionsAPI):
             self.think_start_token
         )
         return replayable
+
+    @property
+    def _flags_overlong_prompts(self) -> bool:
+        return self.skip_overlong_prompts and self.clamp_gen_toks
+
+    def _is_overlong(self, payload: dict) -> bool:
+        if not (self._flags_overlong_prompts and "messages" in payload):
+            return False
+        used = self._prompt_token_count(payload["messages"], payload.get("tools"))
+        if used is None:
+            return False
+        return used + self._CLAMP_SLACK_TOKENS >= self._context_limit
+
+    def _send(self, payload: dict) -> dict:
+        if self._is_overlong(payload):
+            return _unsent_response()
+        return super()._send(payload)
+
+    async def _asend(self, session, payload: dict) -> dict:
+        if self._is_overlong(payload):
+            return _unsent_response()
+        return await super()._asend(session, payload)
 
     def _create_payload(
         self,
@@ -386,7 +420,13 @@ class LocalChatCompletion(LocalCompletionsAPI):
             try:
                 tmp = [None] * len(out["choices"])
                 for choices in out["choices"]:
-                    tmp[choices["index"]] = self._message_text(choices["message"])
+                    text = self._message_text(choices["message"])
+                    if text is not None and self._flags_overlong_prompts:
+                        text = Generation(text)
+                        text.generation_info = {
+                            "generation_prompt_too_long": int(_UNSENT in choices)
+                        }
+                    tmp[choices["index"]] = text
             except (IndexError, KeyError, TypeError) as e:
                 # account for cases that generation is blocked by content filter,
                 # which is common for Azure OpenAI Service,
