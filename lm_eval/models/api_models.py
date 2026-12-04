@@ -73,22 +73,28 @@ class Generation(str):
     generation_info: dict | None = None
 
 
+# the message fields chat templates read an assistant turn's reasoning from
+_REASONING_KEYS = ("reasoning_content", "reasoning", "thinking")
+_REASONING_PROBE = "lm_eval_reasoning_probe"
+
+
 class PrefixedPrompt(str):
     """A rendered chat prompt whose last turn is a task ``gen_prefix`` the model continues.
 
-    Behaves as the plain full prompt (``head`` + ``prefix``). ``head`` is the prompt
-    without the prefix, ending in the generation prompt. With a thinking model the
-    prefix belongs after the closed reasoning, not before it, so ``generate_until``
-    sends ``head`` first and then continues from ``head + reasoning + prefix``.
+    Behaves as the plain full prompt. ``head`` is the prompt without the prefix,
+    ending in the generation prompt. With a thinking model the prefix belongs after
+    the closed reasoning, not before it, so ``generate_until`` sends ``head`` first
+    and then ``after_think(reasoning)``: the prompt with that reasoning (as
+    generated, up to and including its close token) followed by the open prefix.
     """
 
     head: str
-    prefix: str
+    after_think: Callable[[str], str]
 
-    def __new__(cls, full: str, head: str, prefix: str):
+    def __new__(cls, full: str, head: str, after_think: Callable[[str], str]):
         obj = super().__new__(cls, full)
         obj.head = head
-        obj.prefix = prefix
+        obj.after_think = after_think
         return obj
 
 
@@ -1300,8 +1306,9 @@ class TemplateAPI(TemplateLM):
 
     def _prefixed_prompt(self, chat_history, render, full):
         """``full`` as a PrefixedPrompt when its last turn is a gen_prefix to move
-        after the reasoning; otherwise ``full`` itself. ``render`` renders messages
-        with the model's template (add_generation_prompt, continue_final_message)."""
+        after the reasoning; otherwise ``full`` itself. ``render(messages,
+        add_generation_prompt)`` renders with the model's template, continuing the
+        final message when no generation prompt is asked for."""
         if not (
             self.after_think_prefix
             and self.think_end_token
@@ -1312,20 +1319,59 @@ class TemplateAPI(TemplateLM):
         ):
             return full
         prefix = chat_history[-1]["content"]
-        head = render(chat_history[:-1])
-        if not (full.startswith(head) and full[len(head) :] == prefix):
+        head = render(chat_history[:-1], add_generation_prompt=True)
+        after_think = self._template_after_think(chat_history, render, head)
+        if after_think is None and full == head + prefix:
+
+            def after_think(reasoning):
+                return head + reasoning + prefix
+
+        if after_think is None:
             eval_logger.warning(
-                "after_think_prefix: the template does not render the prefix as a plain "
-                "suffix of the prompt; sending it before the reasoning as before."
+                "after_think_prefix: the template neither writes a message's reasoning "
+                "before the prefix nor renders the prefix as a plain suffix of the "
+                "prompt; sending it before the reasoning as before."
             )
             return full
-        return PrefixedPrompt(full, head, prefix)
+        return PrefixedPrompt(full, head, after_think)
+
+    def _template_after_think(self, chat_history, render, head):
+        """For a template that writes an assistant message's reasoning itself:
+        reasoning (as generated) -> the prompt with it inside the final message,
+        before the open prefix. None when the template does not do that, found by
+        rendering a probe: its text must follow ``head``, and the configured close
+        token must stand between it and the prefix."""
+        *earlier, last = chat_history
+
+        def with_reasoning(reasoning):
+            turn = {**last, **dict.fromkeys(_REASONING_KEYS, reasoning)}
+            return render([*earlier, turn], add_generation_prompt=False)
+
+        probe = with_reasoning(_REASONING_PROBE)
+        if not probe.startswith(head) or probe.count(_REASONING_PROBE) != 1:
+            return None
+        opening, closing = probe[len(head) :].split(_REASONING_PROBE)
+        close = self.think_end_token
+        if close not in closing or last["content"].strip() not in closing:
+            return None
+        # what the template writes itself around the reasoning, which the generated
+        # text carries too
+        opening = opening.strip()
+        before_close = closing[: closing.index(close)].strip()
+
+        def after_think(reasoning):
+            body = reasoning.removesuffix(close).strip()
+            body = body.removeprefix(opening).removesuffix(before_close)
+            return with_reasoning(body.strip())
+
+        return after_think
 
     def _continue_after_think(self, texts, prefixed, gen_kwargs_list):
         """Second pass for requests whose gen_prefix was held back: continue each from
-        ``head + reasoning + prefix`` and return ``reasoning + continuation`` (the prefix
-        itself is not part of a generation, as when it is sent up front). A generation
-        that never closed its reasoning keeps its text: nothing to continue from."""
+        its reasoning followed by the prefix and return ``reasoning + continuation``
+        (the prefix itself is not part of a generation, as when it is sent up front).
+        A generation that never closed its reasoning keeps its text: nothing to
+        continue from."""
         todo = []
         for i, (text, held) in enumerate(zip(texts, prefixed, strict=True)):
             if held is None:
@@ -1354,10 +1400,11 @@ class TemplateAPI(TemplateLM):
             kw = members[0][3]
             contexts = []
             for _, reasoning, held, _ in members:
-                head = held.head
+                # without reasoning, the prompt with the prefix up front
+                context = held.after_think(reasoning) if reasoning else str(held)
                 if self.add_bos_token and self.tokenizer_backend == "huggingface":
-                    head = self._with_bos_text(head)
-                contexts.append(head + reasoning + held.prefix)
+                    context = self._with_bos_text(context)
+                contexts.append(context)
             seeds = [gen_kwargs_list[i].get("seed") for i, *_ in members]
             sent = self._sent_gen_kwargs(kw)
             if self._concurrent <= 1:
