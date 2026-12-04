@@ -5,6 +5,7 @@ from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import dill
 import pytest
 from tenacity import wait_none
 
@@ -1470,6 +1471,22 @@ def test_gen_prefix_is_rendered_after_the_reasoning_by_the_template(
 
     assert prompts == ["<user>Q?<assistant>", second_prompt]
     assert [answer.strip() for answer in result] == ["B"]
+
+
+@pytest.mark.parametrize("template", [_PrefixTokenizer, _ThinkingTemplate])
+def test_gen_prefix_prompt_survives_the_request_cache(template):
+    model = _prefix_model(
+        think_end_token="</think>",  # noqa: S106
+        header={"Authorization": "Bearer not-for-the-cache"},
+    )
+    model.tokenizer = template()
+    prompt = _prefix_instance(model).args[0]
+    blob = dill.dumps(prompt)
+    assert b"not-for-the-cache" not in blob
+    cached = dill.loads(blob)  # noqa: S301
+    assert cached == prompt
+    assert cached.head == prompt.head
+    assert cached.after_think("hm</think>") == prompt.after_think("hm</think>")
 
 
 def test_gen_prefix_stays_up_front_when_the_template_writes_another_close():
