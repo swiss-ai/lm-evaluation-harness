@@ -1,5 +1,6 @@
 import concurrent.futures
 import os
+import re
 import threading
 import time
 
@@ -84,13 +85,34 @@ def try_remote_generate(prompt, temperature=0.0, max_tokens=512, max_retries=10)
     return None
 
 
+# The translation must cover the whole reply: a short cap cut long answers off
+# before the judge saw them (it used to be 50 tokens).
+TRANSLATION_MAX_TOKENS = 1024
+
+_ALREADY_ENGLISH = re.compile(
+    r"already (written )?in english|no translation (is )?(needed|necessary|required)",
+    re.IGNORECASE,
+)
+
+
 def build_translation_prompt(response):
-    return f"""Translate the following text into English.
+    return f"""Translate the following text into English. If it is already in English, output it unchanged. Output only the text, with no comments.
 
 Text: {response}
 
 Translation:
 """
+
+
+def pick_judged_text(completion, translation):
+    """Text the judge sees: the translation, or the reply itself when the translation
+    failed or is only the translator saying the reply is already English (which the
+    judge used to score as invalid)."""
+    if translation is None or not translation.strip():
+        return completion
+    if _ALREADY_ENGLISH.search(translation) and len(translation) < 400:
+        return completion
+    return translation
 
 
 def build_eval_prompt(prompt, response):
@@ -140,11 +162,14 @@ def _evaluate_single(item):
             return _eval_cache[cache_key]
 
     # 1. Translate
-    translation = try_remote_generate(
-        build_translation_prompt(completion), temperature=0.0, max_tokens=50
+    translation = pick_judged_text(
+        completion,
+        try_remote_generate(
+            build_translation_prompt(completion),
+            temperature=0.0,
+            max_tokens=TRANSLATION_MAX_TOKENS,
+        ),
     )
-    if translation is None:
-        translation = completion
 
     # 2. Judge, asked again on an unparsable answer
     result = judge_until_parsed(
