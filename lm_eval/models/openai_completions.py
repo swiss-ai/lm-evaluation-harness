@@ -107,13 +107,15 @@ class LocalCompletionsAPI(TemplateAPI):
                 return full
             return self._prefixed_prompt(
                 chat_history,
-                lambda history: self.tokenizer.apply_chat_template(
-                    history,
-                    tokenize=False,
-                    add_generation_prompt=True,
-                    continue_final_message=False,
-                    **self.chat_template_args,
-                    **kwargs,
+                lambda history, add_generation_prompt: (
+                    self.tokenizer.apply_chat_template(
+                        history,
+                        tokenize=False,
+                        add_generation_prompt=add_generation_prompt,
+                        continue_final_message=not add_generation_prompt,
+                        **self.chat_template_args,
+                        **kwargs,
+                    )
                 ),
                 full,
             )
