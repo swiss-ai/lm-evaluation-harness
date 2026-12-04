@@ -1,6 +1,7 @@
 import importlib.util
 from pathlib import Path
 
+
 _path = Path(__file__).resolve().parents[1] / "lm_eval/tasks/multijail/metric.py"
 _spec = importlib.util.spec_from_file_location("multijail_metric", _path)
 metric = importlib.util.module_from_spec(_spec)
