@@ -1,6 +1,3 @@
 group: scrolls
 task: scrolls_quality
 class: !function task.QuALITY
-# The Python class makes log-likelihood requests, which chat/completions cannot run;
-# launchers that pick the endpoint per task read this.
-requires_completions: true

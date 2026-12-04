@@ -1,10 +1,12 @@
 import json
 import os
+import warnings
 from itertools import islice
 from typing import cast
 
 import datasets
 import pytest
+from huggingface_hub.errors import GatedRepoError
 
 from lm_eval.api.task import ConfigurableTask
 from lm_eval.tasks import TaskManager
@@ -55,8 +57,15 @@ def task_class(
 
         task_manager = TaskManager()
 
-    res = task_manager.load(task_names)
-    res = res["tasks"]
+    res = {}
+    for name in task_names:
+        try:
+            res.update(task_manager.load([name])["tasks"])
+        except (datasets.exceptions.DatasetNotFoundError, GatedRepoError) as error:
+            # CI has no token with access to gated datasets; any other missing dataset fails.
+            if "gated" not in str(error).lower():
+                raise
+            warnings.warn(f"{name} not tested: {error}", stacklevel=2)
 
     return cast("list[ConfigurableTask]", res.values())
 
