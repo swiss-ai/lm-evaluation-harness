@@ -18,7 +18,7 @@ def _has_mecab():
     try:
         sacrebleu.corpus_bleu(["テスト"], [["テスト"]], tokenize="ja-mecab")
         return True
-    except ImportError:
+    except (ImportError, RuntimeError):  # sacrebleu raises RuntimeError without [ja]
         return False
 
 
