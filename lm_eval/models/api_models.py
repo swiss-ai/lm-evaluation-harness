@@ -73,23 +73,59 @@ class Generation(str):
     generation_info: dict | None = None
 
 
+# the message fields chat templates read an assistant turn's reasoning from
+_REASONING_KEYS = ("reasoning_content", "reasoning", "thinking")
+_REASONING_PROBE = "lm_eval_reasoning_probe"
+
+
 class PrefixedPrompt(str):
     """A rendered chat prompt whose last turn is a task ``gen_prefix`` the model continues.
 
-    Behaves as the plain full prompt (``head`` + ``prefix``). ``head`` is the prompt
-    without the prefix, ending in the generation prompt. With a thinking model the
-    prefix belongs after the closed reasoning, not before it, so ``generate_until``
-    sends ``head`` first and then continues from ``head + reasoning + prefix``.
+    Behaves as the plain full prompt. ``head`` is the prompt without the prefix,
+    ending in the generation prompt. With a thinking model the prefix belongs after
+    the closed reasoning, not before it, so ``generate_until`` sends ``head`` first
+    and then ``after_think(reasoning)``: ``before`` + the reasoning + ``after``,
+    which ends in the open prefix.
+
+    ``markers`` is set when ``before`` and ``after`` come from the template writing
+    the reasoning itself: (its opening, what it writes before the close token, the
+    close token), which are then taken off the generated reasoning.
+
+    Holds strings only: requests are pickled into the request cache.
     """
 
     head: str
-    prefix: str
+    before: str
+    after: str
+    markers: tuple[str, str, str] | None
 
-    def __new__(cls, full: str, head: str, prefix: str):
+    def __new__(
+        cls,
+        full: str,
+        head: str,
+        before: str,
+        after: str,
+        markers: tuple[str, str, str] | None = None,
+    ):
         obj = super().__new__(cls, full)
         obj.head = head
-        obj.prefix = prefix
+        obj.before = before
+        obj.after = after
+        obj.markers = markers
         return obj
+
+    def __getnewargs__(self):
+        return str(self), self.head, self.before, self.after, self.markers
+
+    def after_think(self, reasoning: str) -> str:
+        """The second prompt, for ``reasoning`` as generated, up to and including
+        its close token."""
+        if self.markers is not None:
+            opening, before_close, close = self.markers
+            reasoning = reasoning.removesuffix(close).strip()
+            reasoning = reasoning.removeprefix(opening).removesuffix(before_close)
+            reasoning = reasoning.strip()
+        return self.before + reasoning + self.after
 
 
 def parse_finish_reasons(outputs: Any) -> list[str | None]:
@@ -1308,8 +1344,9 @@ class TemplateAPI(TemplateLM):
 
     def _prefixed_prompt(self, chat_history, render, full):
         """``full`` as a PrefixedPrompt when its last turn is a gen_prefix to move
-        after the reasoning; otherwise ``full`` itself. ``render`` renders messages
-        with the model's template (add_generation_prompt, continue_final_message)."""
+        after the reasoning; otherwise ``full`` itself. ``render(messages,
+        add_generation_prompt)`` renders with the model's template, continuing the
+        final message when no generation prompt is asked for."""
         if not (
             self.after_think_prefix
             and self.think_end_token
@@ -1320,20 +1357,44 @@ class TemplateAPI(TemplateLM):
         ):
             return full
         prefix = chat_history[-1]["content"]
-        head = render(chat_history[:-1])
-        if not (full.startswith(head) and full[len(head) :] == prefix):
-            eval_logger.warning(
-                "after_think_prefix: the template does not render the prefix as a plain "
-                "suffix of the prompt; sending it before the reasoning as before."
-            )
-            return full
-        return PrefixedPrompt(full, head, prefix)
+        head = render(chat_history[:-1], add_generation_prompt=True)
+        held = self._template_after_think(chat_history, render, head, full)
+        if held is not None:
+            return held
+        if full == head + prefix:
+            return PrefixedPrompt(full, head, head, prefix)
+        eval_logger.warning(
+            "after_think_prefix: the template neither writes a message's reasoning "
+            "before the prefix nor renders the prefix as a plain suffix of the "
+            "prompt; sending it before the reasoning as before."
+        )
+        return full
+
+    def _template_after_think(self, chat_history, render, head, full):
+        """``full`` as a PrefixedPrompt for a template that writes an assistant
+        message's reasoning itself, else None. Found by rendering the final message
+        with a probe as its reasoning: the probe's text must follow ``head``, and
+        the configured close token must stand between it and the prefix."""
+        *earlier, last = chat_history
+        turn = {**last, **dict.fromkeys(_REASONING_KEYS, _REASONING_PROBE)}
+        probe = render([*earlier, turn], add_generation_prompt=False)
+        if not probe.startswith(head) or probe.count(_REASONING_PROBE) != 1:
+            return None
+        before, after = probe.split(_REASONING_PROBE)
+        close = self.think_end_token
+        if close not in after or last["content"].strip() not in after:
+            return None
+        # what the template writes itself around the reasoning, which the generated
+        # text carries too
+        markers = (before[len(head) :].strip(), after[: after.index(close)].strip())
+        return PrefixedPrompt(full, head, before, after, (*markers, close))
 
     def _continue_after_think(self, texts, prefixed, gen_kwargs_list):
         """Second pass for requests whose gen_prefix was held back: continue each from
-        ``head + reasoning + prefix`` and return ``reasoning + continuation`` (the prefix
-        itself is not part of a generation, as when it is sent up front). A generation
-        that never closed its reasoning keeps its text: nothing to continue from."""
+        its reasoning followed by the prefix and return ``reasoning + continuation``
+        (the prefix itself is not part of a generation, as when it is sent up front).
+        A generation that never closed its reasoning keeps its text: nothing to
+        continue from."""
         todo = []
         for i, (text, held) in enumerate(zip(texts, prefixed, strict=True)):
             if held is None:
@@ -1362,10 +1423,11 @@ class TemplateAPI(TemplateLM):
             kw = members[0][3]
             contexts = []
             for _, reasoning, held, _ in members:
-                head = held.head
+                # without reasoning, the prompt with the prefix up front
+                context = held.after_think(reasoning) if reasoning else str(held)
                 if self.add_bos_token and self.tokenizer_backend == "huggingface":
-                    head = self._with_bos_text(head)
-                contexts.append(head + reasoning + held.prefix)
+                    context = self._with_bos_text(context)
+                contexts.append(context)
             seeds = [gen_kwargs_list[i].get("seed") for i, *_ in members]
             sent = self._sent_gen_kwargs(kw)
             if self._concurrent <= 1:

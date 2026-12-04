@@ -5,6 +5,7 @@ from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import dill
 import pytest
 from tenacity import wait_none
 
@@ -1417,6 +1418,81 @@ def test_gen_prefix_moves_after_the_closed_reasoning():
     assert prompts[3] == model.after_think_max_gen_toks
     # the prefix is not part of the generation; the reasoning is stripped for scoring
     assert result == ["B"]
+
+
+class _ThinkingTemplate:
+    """A thinking model's template (as Qwen3's): the generation prompt ends at the
+    assistant turn, and an assistant message is written with a think block holding
+    its ``reasoning_content``, empty without one."""
+
+    def apply_chat_template(
+        self, messages, tokenize=False, add_generation_prompt=True, **kwargs
+    ):
+        text = ""
+        for message in messages:
+            if message["role"] == "assistant":
+                reasoning = message.get("reasoning_content", "").strip("\n")
+                text += f"<assistant><think>\n{reasoning}\n</think>\n\n"
+                text += message["content"]
+            else:
+                text += f"<{message['role']}>{message['content']}"
+        return text + ("<assistant>" if add_generation_prompt else "")
+
+
+@pytest.mark.parametrize(
+    "generated, second_prompt",
+    [
+        # the reasoning goes into the message; the template writes the think block
+        (
+            "<think>\nit is B\n</think>",
+            "<user>Q?<assistant><think>\nit is B\n</think>\n\nThe best answer is",
+        ),
+        # answered without reasoning: the prefix up front, as the template renders it
+        ("", "<user>Q?<assistant><think>\n\n</think>\n\nThe best answer is"),
+    ],
+)
+def test_gen_prefix_is_rendered_after_the_reasoning_by_the_template(
+    generated, second_prompt
+):
+    model = _prefix_model(think_start_token="<think>", think_end_token="</think>")  # noqa: S106
+    model.tokenizer = _ThinkingTemplate()
+    instance = _prefix_instance(model)
+    prompts: list[str] = []
+    replies = iter([generated + "Whatever.", " B."])
+
+    def model_call(messages, generate=True, gen_kwargs=None, **_):
+        prompts.append(messages[0])
+        return {
+            "choices": [{"index": 0, "text": next(replies), "finish_reason": "stop"}]
+        }
+
+    with patch.object(model, "model_call", side_effect=model_call):
+        result = model.generate_until([instance])
+
+    assert prompts == ["<user>Q?<assistant>", second_prompt]
+    assert [answer.strip() for answer in result] == ["B"]
+
+
+@pytest.mark.parametrize("template", [_PrefixTokenizer, _ThinkingTemplate])
+def test_gen_prefix_prompt_survives_the_request_cache(template):
+    model = _prefix_model(
+        think_end_token="</think>",  # noqa: S106
+        header={"Authorization": "Bearer not-for-the-cache"},
+    )
+    model.tokenizer = template()
+    prompt = _prefix_instance(model).args[0]
+    blob = dill.dumps(prompt)
+    assert b"not-for-the-cache" not in blob
+    cached = dill.loads(blob)  # noqa: S301
+    assert cached == prompt
+    assert cached.head == prompt.head
+    assert cached.after_think("hm</think>") == prompt.after_think("hm</think>")
+
+
+def test_gen_prefix_stays_up_front_when_the_template_writes_another_close():
+    model = _prefix_model(think_end_token="</reason>")  # noqa: S106
+    model.tokenizer = _ThinkingTemplate()
+    assert not hasattr(_prefix_instance(model).args[0], "head")
 
 
 def test_gen_prefix_stays_up_front_without_think_tokens():
