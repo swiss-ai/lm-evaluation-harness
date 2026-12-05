@@ -125,12 +125,16 @@ def test_yaml_configs_defaults():
         assert f"pass_at_{k}_gym_compat" in metric_names
     assert "sample_success" in metric_names
     assert "sample_success_gym_compat" in metric_names
+    assert "sample_server_error" in metric_names
 
     group = yaml.safe_load(
         (TASK_DIR / "minif2f_lean4.yaml").read_text(encoding="utf-8")
     )
     assert group["group"] == "minif2f_lean4"
     assert set(group["task"]) == {"minif2f_lean4_test", "minif2f_lean4_valid"}
+    assert "sample_server_error" in [
+        m["metric"] for m in group["aggregate_metric_list"]
+    ]
 
 
 def test_estimate_pass_at_k():
@@ -331,6 +335,113 @@ def test_persistent_kimina_failure_raises(monkeypatch):
     )
     with pytest.raises(KiminaServerError):
         verifier.verify_sample(_sample_doc(), "```lean4\n  rfl\n```")
+
+
+def _urlopen_failing_on(marker: str, code_500: int = 500, probe_ok: bool = True):
+    """A fake server: ``code_500`` for code containing ``marker``, otherwise a pass."""
+
+    def fake_urlopen(req, timeout=None):
+        del timeout
+        code = json.loads(req.data.decode("utf-8"))["snippets"][0]["code"]
+        if marker in code or (not probe_ok and "#check Nat" in code):
+            raise urllib.error.HTTPError(
+                req.full_url, code_500, "error", {}, io.BytesIO(b"")
+            )
+        messages = []
+        found = re.search(r"statement-ok-[0-9a-f]+", code)
+        if found:
+            messages = [{"severity": "info", "data": f"{found.group(0)} propext"}]
+        return _FakeHTTPResponse(
+            {"results": [{"response": {"env": 1, "messages": messages}}]}
+        )
+
+    return fake_urlopen
+
+
+_GOOD = "```lean4\ntheorem demo_thm : 1 + 1 = 2 := by\n  norm_num\n```"
+_BREAKS_SERVER = "```lean4\ntheorem demo_thm : 1 + 1 = 2 := by\n  breaks_server\n```"
+
+
+def test_proof_that_breaks_the_server_is_set_aside(monkeypatch):
+    monkeypatch.setattr(urllib.request, "urlopen", _urlopen_failing_on("breaks_server"))
+    monkeypatch.setattr(verifier_mod.time, "sleep", lambda _: None)
+
+    verifier = KiminaVerifier(url="http://127.0.0.1:8100", n_retries=1)
+    verdicts = verifier.verify_batch(_sample_doc(), [_GOOD, _BREAKS_SERVER])
+
+    assert (verdicts[0].strict_status, verdicts[0].gym_compat_status) == (
+        "proved",
+        "completed",
+    )
+    assert (verdicts[1].strict_status, verdicts[1].gym_compat_status) == (
+        "server_error",
+        "server_error",
+    )
+    metrics = utils.compute_dual_metrics(verdicts)
+    assert math.isclose(metrics["sample_server_error"], 0.5)
+    assert math.isclose(metrics["sample_success_gym_compat"], 0.5)
+
+
+def test_server_error_in_the_axiom_check_keeps_the_gym_compat_verdict(monkeypatch):
+    monkeypatch.setattr(urllib.request, "urlopen", _urlopen_failing_on("collectAxioms"))
+    monkeypatch.setattr(verifier_mod.time, "sleep", lambda _: None)
+
+    verifier = KiminaVerifier(url="http://127.0.0.1:8100", n_retries=1)
+    verdict = verifier.verify_sample(_sample_doc(), _GOOD)
+
+    assert verdict.gym_compat_passed is True
+    assert verdict.strict_passed is False
+    assert verdict.strict_status == "axiom_check_server_error"
+    assert utils.compute_dual_metrics([verdict])["sample_server_error"] == 1.0
+
+
+@pytest.mark.parametrize(
+    ("code", "probe_ok"),
+    [(500, False), (401, True), (403, True), (503, True)],
+)
+def test_server_failures_beyond_one_proof_raise(monkeypatch, code, probe_ok):
+    monkeypatch.setattr(
+        urllib.request,
+        "urlopen",
+        _urlopen_failing_on("breaks_server", code, probe_ok),
+    )
+    monkeypatch.setattr(verifier_mod.time, "sleep", lambda _: None)
+
+    verifier = KiminaVerifier(url="http://127.0.0.1:8100", n_retries=1)
+    with pytest.raises(KiminaServerError):
+        verifier.verify_sample(_sample_doc(), _BREAKS_SERVER)
+
+
+def test_http_500_raises_when_the_trivial_snippet_times_out(monkeypatch):
+    def fake_urlopen(req, timeout=None):
+        del timeout
+        if (
+            "#check Nat"
+            not in json.loads(req.data.decode("utf-8"))["snippets"][0]["code"]
+        ):
+            raise urllib.error.HTTPError(
+                req.full_url, 500, "error", {}, io.BytesIO(b"")
+            )
+        return _FakeHTTPResponse({"results": [{"error": "command timed out"}]})
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(verifier_mod.time, "sleep", lambda _: None)
+
+    verifier = KiminaVerifier(url="http://127.0.0.1:8100", n_retries=1)
+    with pytest.raises(KiminaServerError, match="demo_thm-0-strict "):
+        verifier.verify_sample(_sample_doc(), _GOOD)
+
+
+def test_unreachable_server_raises(monkeypatch):
+    def refused(req, timeout=None):
+        raise urllib.error.URLError("Connection refused")
+
+    monkeypatch.setattr(urllib.request, "urlopen", refused)
+    monkeypatch.setattr(verifier_mod.time, "sleep", lambda _: None)
+
+    verifier = KiminaVerifier(url="http://127.0.0.1:8100", n_retries=1)
+    with pytest.raises(KiminaServerError):
+        verifier.verify_sample(_sample_doc(), _GOOD)
 
 
 def test_keep_all_samples_and_dual_metrics():

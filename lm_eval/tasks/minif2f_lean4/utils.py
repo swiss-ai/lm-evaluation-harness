@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from .verifier import (
+    SERVER_ERROR,
     KiminaVerifier,
     SampleVerdict,
     estimate_pass_at_k,
@@ -133,9 +134,16 @@ def compute_dual_metrics(verdicts: list[SampleVerdict]) -> dict[str, float]:
     c_strict = sum(1 for v in verdicts if v.strict_passed)
     c_compat = sum(1 for v in verdicts if v.gym_compat_passed)
 
+    c_server_error = sum(
+        1
+        for v in verdicts
+        if v.strict_status.endswith(SERVER_ERROR) or v.gym_compat_status == SERVER_ERROR
+    )
+
     scores: dict[str, float] = {
         "sample_success": c_strict / n,
         "sample_success_gym_compat": c_compat / n,
+        "sample_server_error": c_server_error / n,
     }
     for k in PASS_AT_KS:
         if k <= n:

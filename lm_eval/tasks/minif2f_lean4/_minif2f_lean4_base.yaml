@@ -65,5 +65,9 @@ metric_list:
   - metric: sample_success_gym_compat
     aggregation: mean
     higher_is_better: true
+  # Share of samples with a check the server could not run; they count as not passed
+  - metric: sample_server_error
+    aggregation: mean
+    higher_is_better: false
 metadata:
   version: 1.0

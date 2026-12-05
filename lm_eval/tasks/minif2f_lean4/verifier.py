@@ -39,6 +39,7 @@ ALLOWED_AXIOMS = frozenset({"propext", "Classical.choice", "Quot.sound"})
 LEAN_FILE = "/lean4/my_project/Main.lean"
 GYM_MAX_OUTPUT_CHARACTERS = 1000
 RETRYABLE_HTTP_CODES = frozenset({408, 429, 499, 500, 502, 503, 504})
+SERVER_ERROR = "server_error"
 
 _FENCE_OPEN_RE = re.compile(r"^[ \t]*```[ \t]*([A-Za-z0-9_-]*)[ \t]*$")
 _FENCE_CLOSE_RE = re.compile(r"^[ \t]*```[ \t]*$")
@@ -536,6 +537,8 @@ def evaluate_kimina_response_gym_compat(
     result: dict[str, Any], max_output_characters: int = GYM_MAX_OUTPUT_CHARACTERS
 ) -> tuple[bool, str]:
     """Pre-0012 NeMo-Gym verdict (``to_sandbox_output`` + ``determine_proof_status``)."""
+    if result.get(SERVER_ERROR):
+        return False, SERVER_ERROR
     error = result.get("error")
     if error:
         status = "timeout" if "timed out" in str(error) else "error"
@@ -570,6 +573,8 @@ def evaluate_kimina_response_gym_compat(
 
 def evaluate_kimina_response_strict(result: dict[str, Any]) -> tuple[bool, str]:
     """Patch-0012 hardened verdict on a Kimina ``ReplResponse`` (before statement and axiom check)."""
+    if result.get(SERVER_ERROR):
+        return False, SERVER_ERROR
     error = result.get("error")
     if error:
         status = "timeout" if "timed out" in str(error) else "error"
@@ -754,6 +759,31 @@ class KiminaVerifier:
             f"{self.n_retries + 1} attempts: {last_exc}"
         ) from last_exc
 
+    def _check_proof(self, code: str, snippet_id: str, header: str) -> dict[str, Any]:
+        """Check model-written code, setting aside a request that alone breaks the server.
+
+        A proof can make the server answer HTTP 500 on every attempt. If the
+        server then still checks a trivial snippet, only this request is marked
+        as a server error. Anything else raises: an unreachable server, a
+        rejected key, other HTTP codes, or a server that fails that snippet too.
+        """
+        try:
+            return self._post_check(code, snippet_id)
+        except KiminaServerError as exc:
+            cause = exc.__cause__
+            if not (isinstance(cause, urllib.error.HTTPError) and cause.code == 500):
+                raise
+            probe = self._post_check(f"{header}#check Nat\n", f"{snippet_id}-probe")
+            if not evaluate_kimina_response_strict(probe)[0]:
+                raise
+            eval_logger.warning(
+                "%s. The server still checks other code: scoring %s as %s.",
+                exc,
+                snippet_id,
+                SERVER_ERROR,
+            )
+            return {SERVER_ERROR: True}
+
     def verify_sample(
         self, doc: dict[str, Any], generation: str, sample_idx: int = 0
     ) -> SampleVerdict:
@@ -782,8 +812,8 @@ class KiminaVerifier:
             strict_passed = False
             strict_status = "forbidden_construct"
             axioms: tuple[str, ...] = ()
-            compat_result = self._post_check(
-                proof_compat, f"{name}-{sample_idx}-compat"
+            compat_result = self._check_proof(
+                proof_compat, f"{name}-{sample_idx}-compat", header
             )
             gym_passed, gym_status = evaluate_kimina_response_gym_compat(compat_result)
             return SampleVerdict(
@@ -795,14 +825,16 @@ class KiminaVerifier:
                 forbidden_construct=forbidden,
             )
 
-        strict_result = self._post_check(proof_strict, f"{name}-{sample_idx}-strict")
+        strict_result = self._check_proof(
+            proof_strict, f"{name}-{sample_idx}-strict", header
+        )
         strict_ok, strict_status = evaluate_kimina_response_strict(strict_result)
 
         if same_proof:
             gym_passed, gym_status = evaluate_kimina_response_gym_compat(strict_result)
         else:
-            compat_result = self._post_check(
-                proof_compat, f"{name}-{sample_idx}-compat"
+            compat_result = self._check_proof(
+                proof_compat, f"{name}-{sample_idx}-compat", header
             )
             gym_passed, gym_status = evaluate_kimina_response_gym_compat(compat_result)
 
@@ -811,7 +843,9 @@ class KiminaVerifier:
             check_code, marker = build_statement_check(
                 proof_strict, header, formal_statement, name
             )
-            check_result = self._post_check(check_code, f"{name}-{sample_idx}-axioms")
+            check_result = self._check_proof(
+                check_code, f"{name}-{sample_idx}-axioms", header
+            )
             strict_ok, strict_status, axioms = check_statement_output(
                 check_result, marker
             )
