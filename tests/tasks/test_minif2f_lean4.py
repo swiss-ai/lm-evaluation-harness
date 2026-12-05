@@ -132,6 +132,9 @@ def test_yaml_configs_defaults():
     )
     assert group["group"] == "minif2f_lean4"
     assert set(group["task"]) == {"minif2f_lean4_test", "minif2f_lean4_valid"}
+    assert "sample_server_error" in [
+        m["metric"] for m in group["aggregate_metric_list"]
+    ]
 
 
 def test_estimate_pass_at_k():
@@ -407,6 +410,26 @@ def test_server_failures_beyond_one_proof_raise(monkeypatch, code, probe_ok):
     verifier = KiminaVerifier(url="http://127.0.0.1:8100", n_retries=1)
     with pytest.raises(KiminaServerError):
         verifier.verify_sample(_sample_doc(), _BREAKS_SERVER)
+
+
+def test_http_500_raises_when_the_trivial_snippet_times_out(monkeypatch):
+    def fake_urlopen(req, timeout=None):
+        del timeout
+        if (
+            "#check Nat"
+            not in json.loads(req.data.decode("utf-8"))["snippets"][0]["code"]
+        ):
+            raise urllib.error.HTTPError(
+                req.full_url, 500, "error", {}, io.BytesIO(b"")
+            )
+        return _FakeHTTPResponse({"results": [{"error": "command timed out"}]})
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(verifier_mod.time, "sleep", lambda _: None)
+
+    verifier = KiminaVerifier(url="http://127.0.0.1:8100", n_retries=1)
+    with pytest.raises(KiminaServerError, match="demo_thm-0-strict "):
+        verifier.verify_sample(_sample_doc(), _GOOD)
 
 
 def test_unreachable_server_raises(monkeypatch):
