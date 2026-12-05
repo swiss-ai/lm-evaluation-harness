@@ -15,5 +15,8 @@ aggregate_metric_list:
   - metric: pass_at_32_gym_compat
     aggregation: mean
     weight_by_size: true
+  - metric: sample_server_error
+    aggregation: mean
+    weight_by_size: true
 metadata:
   version: 1.0
