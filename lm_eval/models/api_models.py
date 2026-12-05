@@ -950,9 +950,8 @@ class TemplateAPI(TemplateLM):
                 text = json.dumps(text, ensure_ascii=False)
             return len(tok.encode(text, add_special_tokens=False))
 
-        tokens = (
-            8 + count(message.get("content")) + count(message.get("reasoning_content"))
-        )
+        reasoning = message.get("reasoning") or message.get("reasoning_content")
+        tokens = 8 + count(message.get("content")) + count(reasoning)
         for call in message.get("tool_calls") or []:
             function = call.get("function") or {}
             tokens += (
@@ -1003,9 +1002,14 @@ class TemplateAPI(TemplateLM):
         if room < 1:
             # The prompt alone fills the context: sending 1 token would score a
             # silent non-answer, so leave the request to the server's clear 400.
+            fate = (
+                "not sent, answers empty"
+                if getattr(self, "skip_overlong_prompts", False)
+                else "sent unclamped"
+            )
             eval_logger.warning(
                 f"clamp_gen_toks: a prompt of ~{used} tokens leaves no room in the "
-                f"context of {self._context_limit}; sent unclamped."
+                f"context of {self._context_limit}; {fate}."
             )
             return
         self._n_clamped += 1
@@ -1312,6 +1316,10 @@ class TemplateAPI(TemplateLM):
             )
 
         return re_ord.get_original(res)
+
+    def _after_reasoning(self, text: str, until) -> str:
+        """The answer in a generation of a run with a reasoning close."""
+        return postprocess_generated_text(text, until, self.think_end_token)
 
     def _sent_gen_kwargs(self, gen_kwargs: dict) -> dict:
         """The generation kwargs sent to the server. With a reasoning close known, the
@@ -1670,9 +1678,7 @@ class TemplateAPI(TemplateLM):
         if self.think_end_token:
             # Strip the reasoning, then apply the task stops held back from the server.
             res = [
-                postprocess_generated_text(
-                    text, instance.args[1].get("until"), self.think_end_token
-                )
+                self._after_reasoning(text, instance.args[1].get("until"))
                 for text, instance in zip(res, instances, strict=True)
             ]
             for text, instance in zip(res, instances, strict=True):

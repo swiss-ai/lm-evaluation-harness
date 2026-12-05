@@ -6,7 +6,7 @@ from operator import itemgetter
 from typing import Any
 
 from lm_eval.api.registry import register_model
-from lm_eval.models.api_models import JsonChatStr, TemplateAPI
+from lm_eval.models.api_models import Generation, JsonChatStr, TemplateAPI
 from lm_eval.models.utils import cap_stop_sequences, handle_stop_sequences
 
 
@@ -226,6 +226,14 @@ class LocalCompletionsAPI(TemplateAPI):
         return os.environ.get("OPENAI_API_KEY", "")
 
 
+# The choice key of a response made up for a prompt that was not sent.
+_UNSENT = "lm_eval_unsent"
+
+
+def _unsent_response() -> dict:
+    return {"choices": [{"index": 0, "message": {"content": ""}, _UNSENT: True}]}
+
+
 @register_model("local-chat-completions")
 class LocalChatCompletion(LocalCompletionsAPI):
     """
@@ -243,6 +251,15 @@ class LocalChatCompletion(LocalCompletionsAPI):
         verify_certificate=True,
         ca_cert_path=None,
         auth_token=None,
+        # With a reasoning close known: what a reasoning that never closed answers,
+        # "keep" (its text, as on completions) or "empty".
+        unfinished_reasoning: str = "keep",
+        # Send an answer's reasoning back (`reasoning`, vLLM's field) when the answer returns
+        # in the history of a multi-turn task; the server's renderer must take it.
+        replay_reasoning: bool = False,
+        # With clamp_gen_toks: a prompt that leaves no room in the context isn't sent;
+        # it answers empty, flagged generation_prompt_too_long.
+        skip_overlong_prompts: bool = False,
         **kwargs,
     ):
         super().__init__(
@@ -254,6 +271,20 @@ class LocalChatCompletion(LocalCompletionsAPI):
             auth_token=auth_token,
             **kwargs,
         )
+        if unfinished_reasoning not in ("keep", "empty"):
+            raise ValueError(
+                f"unfinished_reasoning must be 'keep' or 'empty', got {unfinished_reasoning!r}"
+            )
+        self.unfinished_reasoning = unfinished_reasoning
+        self.replay_reasoning = bool(replay_reasoning)
+        self.skip_overlong_prompts = bool(skip_overlong_prompts)
+        if (self.unfinished_reasoning == "empty" or self.replay_reasoning) and not (
+            self.think_start_token and self.think_end_token
+        ):
+            raise ValueError(
+                "unfinished_reasoning=empty and replay_reasoning need think_start_token "
+                "and think_end_token: they tell the server's reasoning from its answer."
+            )
         if self._batch_size > 1:
             eval_logger.warning(
                 "Chat completions does not support batching. Defaulting to batch size 1."
@@ -279,7 +310,54 @@ class LocalChatCompletion(LocalCompletionsAPI):
                 "client-side; the chat-completions server renders it, so they "
                 f"can't be applied: {sorted(kwargs)}"
             )
+        # An earlier answer that still carries its reasoning (see _after_reasoning).
+        chat_history = [
+            {**message, "reasoning": reasoning}
+            if (reasoning := getattr(message.get("content"), "reasoning", None))
+            else message
+            for message in chat_history
+        ]
         return JsonChatStr(json.dumps(chat_history, ensure_ascii=False))
+
+    def _after_reasoning(self, text: str, until) -> str:
+        closed = self.think_end_token in text
+        if (
+            not closed
+            and self.unfinished_reasoning == "empty"
+            and text.startswith(self.think_start_token)
+        ):
+            return ""
+        answer = super()._after_reasoning(text, until)
+        if not (closed and self.replay_reasoning):
+            return answer
+        # A task puts the returned string into its history as it is.
+        replayable = Generation(answer)
+        replayable.reasoning = text.rsplit(self.think_end_token, 1)[0].removeprefix(
+            self.think_start_token
+        )
+        return replayable
+
+    @property
+    def _flags_overlong_prompts(self) -> bool:
+        return self.skip_overlong_prompts and self.clamp_gen_toks
+
+    def _is_overlong(self, payload: dict) -> bool:
+        if not (self._flags_overlong_prompts and "messages" in payload):
+            return False
+        used = self._prompt_token_count(payload["messages"], payload.get("tools"))
+        if used is None:
+            return False
+        return used + self._CLAMP_SLACK_TOKENS >= self._context_limit
+
+    def _send(self, payload: dict) -> dict:
+        if self._is_overlong(payload):
+            return _unsent_response()
+        return super()._send(payload)
+
+    async def _asend(self, session, payload: dict) -> dict:
+        if self._is_overlong(payload):
+            return _unsent_response()
+        return await super()._asend(session, payload)
 
     def _create_payload(
         self,
@@ -306,6 +384,7 @@ class LocalChatCompletion(LocalCompletionsAPI):
         stop = handle_stop_sequences(gen_kwargs.pop("until", None), eos)
         if not isinstance(stop, (list, tuple)):
             stop = [stop]
+        stop = cap_stop_sequences(list(stop), self.max_stop_sequences, eos)
         # Tasks pass tools as a JSON string: gen_kwargs are grouped by value, and a
         # list of dicts isn't hashable (requests with different tools would merge).
         tools = gen_kwargs.pop("tools", None)
@@ -316,8 +395,11 @@ class LocalChatCompletion(LocalCompletionsAPI):
             "model": self.model,
             "max_tokens": max_tokens,
             "temperature": temperature,
-            "stop": stop[:4],
+            "stop": stop,
             "seed": seed,
+            # reasoning markers made of special tokens (see TemplateAPI): without
+            # a server-side reasoning parser they come back in the content
+            **({"skip_special_tokens": False} if self.keep_special_tokens else {}),
             **gen_kwargs,
         }
         if tools:
@@ -340,7 +422,13 @@ class LocalChatCompletion(LocalCompletionsAPI):
             try:
                 tmp = [None] * len(out["choices"])
                 for choices in out["choices"]:
-                    tmp[choices["index"]] = self._message_text(choices["message"])
+                    text = self._message_text(choices["message"])
+                    if text is not None and self._flags_overlong_prompts:
+                        text = Generation(text)
+                        text.generation_info = {
+                            "generation_prompt_too_long": int(_UNSENT in choices)
+                        }
+                    tmp[choices["index"]] = text
             except (IndexError, KeyError, TypeError) as e:
                 # account for cases that generation is blocked by content filter,
                 # which is common for Azure OpenAI Service,
@@ -361,7 +449,7 @@ class LocalChatCompletion(LocalCompletionsAPI):
         reasoning = message.get("reasoning") or message.get("reasoning_content")
         if reasoning and self.think_end_token:
             text = (
-                f"{self.think_start_token or ''}{reasoning}{self.think_end_token}{text}"
+                f"{self.think_start_token or ''}{reasoning}{self.think_end_token}{text or ''}"
                 if text or message.get("tool_calls")
                 else f"{self.think_start_token or ''}{reasoning}"
             )
