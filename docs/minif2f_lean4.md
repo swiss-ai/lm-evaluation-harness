@@ -33,6 +33,12 @@ The check runs in the same Lean file as the model's code, so steps 2 and 3 rely 
 
 All `pass@k` values use the unbiased estimator $1 - \binom{n-c}{k}/\binom{n}{k}$.
 
+## Server errors
+
+If the server answers HTTP 500 on every attempt for one proof but still checks a trivial snippet with the same header, that check gets the status `server_error` (`axiom_check_server_error` for the strict axiom check), the sample does not pass the affected verdict, and the run continues. `sample_server_error` is the share of such samples: when it is above 0, every `pass@k` is a lower bound. Rerun with `--use_cache` after fixing the server to check the same generations again.
+
+Every other persistent failure stops the run: an unreachable server, a rejected key, another HTTP error, or a server that fails the trivial snippet too.
+
 ## Environment Variables
 
 | Variable | Default | Meaning |
