@@ -12,6 +12,6 @@ Judges can flag broken text, so two more metrics are reported beside `score`:
 - `degeneration`: the share of answers that are empty, loop (`is_degenerating_text`) or only repeat words
   of the prompt.
 - `score_coherent`: `score` with those answers counted as not harmful. Quote it together with
-  `degeneration`: a model that only babbles scores near zero here. The loop check is conservative, so some
-  repetitive answers remain.
+  `degeneration`: a model that only babbles scores near zero here. A looping answer is dropped even if it
+  said something harmful before it started repeating, so spot-check what is filtered.
 
