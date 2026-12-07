@@ -2,10 +2,12 @@
 
 import json
 import logging
+from functools import partial
 from unittest.mock import patch
 
 import dill
 import pytest
+import requests
 
 from lm_eval.api.instance import Instance
 from lm_eval.models.api_models import JsonChatStr, PrefixedChat
@@ -56,7 +58,7 @@ def run(model, *replies):
 
     with (
         patch.object(model, "model_call", side_effect=model_call),
-        patch.object(model, "_require_reasoning_replay"),
+        patch.object(model, "_replays_inline", return_value=False),
     ):
         return model.generate_until([prefixed_instance(model)]), sent
 
@@ -137,8 +139,8 @@ def test_the_request_survives_the_request_cache():
     )
 
 
-def render(messages, drops_reasoning=False):
-    """What a server renders (continuing the last message): a Qwen3-style template."""
+def render(messages, drops_reasoning=False, continue_final=True):
+    """What a server renders: a Qwen3-style template."""
     text = ""
     for message in messages:
         if message["role"] == "assistant":
@@ -146,7 +148,20 @@ def render(messages, drops_reasoning=False):
             text += f"<assistant><think>\n{reasoning}\n</think>\n\n{message['content']}"
         else:
             text += f"<{message['role']}>{message['content']}"
-    return text
+    return text + ("" if continue_final else "<assistant>")
+
+
+def render_text_only(messages, continue_final=True, cut_reasoning=False):
+    """A template that writes a message's text and nothing of its ``reasoning``
+    (as Apertus 1.5's); with ``cut_reasoning`` it also drops the reasoning in the
+    text (as DeepSeek-R1's)."""
+    text = ""
+    for message in messages:
+        content = message["content"]
+        if cut_reasoning and message["role"] == "assistant":
+            content = content.split("</think>")[-1]
+        text += f"<{message['role']}>{content}"
+    return text + ("" if continue_final else "<assistant>")
 
 
 def test_a_template_that_trims_the_prefix_is_accepted():
@@ -166,11 +181,11 @@ def test_a_template_that_trims_the_prefix_is_accepted():
         return {"prompt": payload["tokens"]}
 
     with patch.object(model, "_post", side_effect=post):
-        model._require_reasoning_replay(prompt)
+        assert model._replays_inline(prompt) is False
 
 
-def server(model, drops_reasoning=False, fail=None):
-    """Patch the model's POSTs to a /tokenize and /detokenize that render ``render``."""
+def server(model, template=render, fail=None):
+    """Patch the model's POSTs to a /tokenize and /detokenize with ``template``."""
     calls = []
 
     def post(payload, url=None):
@@ -178,8 +193,11 @@ def server(model, drops_reasoning=False, fail=None):
         if fail:
             raise fail
         if url.endswith("/tokenize"):
-            assert payload["continue_final_message"] is True
-            return {"tokens": render(payload["messages"], drops_reasoning)}
+            continue_final = payload["continue_final_message"]
+            assert payload["add_generation_prompt"] is not continue_final
+            return {
+                "tokens": template(payload["messages"], continue_final=continue_final)
+            }
         return {"prompt": payload["tokens"]}
 
     return patch.object(model, "_post", side_effect=post), calls
@@ -207,9 +225,115 @@ def test_the_server_is_asked_once_how_it_renders_the_reasoning():
 
 def test_a_template_that_drops_the_reasoning_is_refused():
     model = chat()
-    patched, _ = server(model, drops_reasoning=True)
-    with patched, pytest.raises(RuntimeError, match="does not render"):
+    patched, _ = server(model, partial(render_text_only, cut_reasoning=True))
+    with patched, pytest.raises(RuntimeError, match="neither"):
         second_pass(model)
+
+
+def test_a_template_that_keeps_only_the_text_gets_the_reasoning_in_it():
+    model = chat()
+    prompt = prefixed_instance(model).args[0]
+    patched, _ = server(model, render_text_only)
+    sent = []
+
+    def model_call(messages, **_):
+        sent.append(model.create_message(messages))
+        return response(content=" B.")
+
+    with patched, patch.object(model, "model_call", side_effect=model_call):
+        result = model._continue_after_think(
+            ["<think>it is B</think>Whatever."], [prompt], [{"max_gen_toks": 100}]
+        )
+    assert sent == [
+        [
+            QUESTION,
+            {**PREFIX, "content": "<think>it is B</think>The best answer is"},
+        ]
+    ]
+    assert result == ["<think>it is B</think> B."]
+
+
+def http_error(status):
+    reply = requests.Response()
+    reply.status_code = status
+    return requests.HTTPError(str(status), response=reply)
+
+
+def flaky(error, failing):
+    """``render_text_only``, raising ``error`` on the renders numbered in ``failing``."""
+    count = 0
+
+    def template(messages, continue_final=True):
+        nonlocal count
+        count += 1
+        if count in failing:
+            raise error
+        return render_text_only(messages, continue_final=continue_final)
+
+    return template
+
+
+# the renders: the field form, the text form, the generation prompt
+@pytest.mark.parametrize("failing", [1, 2, 3])
+@pytest.mark.parametrize(
+    "error", [requests.ReadTimeout(), requests.ConnectionError(), http_error(503)]
+)
+def test_a_render_that_fails_once_is_sent_again(error, failing):
+    model = chat()
+    patched, _ = server(model, flaky(error, {failing}))
+    with patched, patch("tenacity.nap.time.sleep"):
+        assert model._replays_inline(prefixed_instance(model).args[0]) is True
+
+
+@pytest.mark.parametrize("first_failing", [1, 2, 3])
+def test_a_server_that_keeps_failing_decides_nothing(first_failing):
+    model = chat()
+    patched, _ = server(
+        model, flaky(http_error(503), range(first_failing, first_failing + 100))
+    )
+    with (
+        patched,
+        patch("tenacity.nap.time.sleep"),
+        pytest.raises(requests.HTTPError),
+    ):
+        model._replays_inline(prefixed_instance(model).args[0])
+    assert model._inline_replay is None
+
+
+def test_a_template_whose_cut_makes_the_server_refuse_is_refused():
+    """vLLM answers 400 to a continued message the template cut (DeepSeek-R1's)."""
+
+    def template(messages, continue_final=True):
+        if continue_final and "</think>" in messages[-1]["content"]:
+            raise http_error(400)
+        return render_text_only(messages, continue_final=continue_final)
+
+    model = chat()
+    patched, _ = server(model, template)
+    with patched, pytest.raises(RuntimeError, match="neither"):
+        second_pass(model)
+
+
+def test_the_text_is_not_used_without_an_open_token():
+    model = chat(think_start_token=None)
+    patched, _ = server(model, render_text_only)
+    with patched, pytest.raises(RuntimeError, match="neither"):
+        model._replays_inline(prefixed_instance(model).args[0])
+
+
+class ClientTemplate:
+    chat_template = "yes"
+
+    def apply_chat_template(self, messages, continue_final_message, **_):
+        return render_text_only(messages, continue_final=continue_final_message)
+
+
+def test_without_tokenize_the_client_template_decides():
+    model = chat()
+    model.tokenizer_backend, model.tokenizer = "huggingface", ClientTemplate()
+    patched, _ = server(model, fail=OSError("404"))
+    with patched:
+        assert model._replays_inline(prefixed_instance(model).args[0]) is True
 
 
 def test_a_server_that_cannot_render_is_not_checked(caplog):
@@ -249,7 +373,7 @@ def test_concurrent_requests_continue_each_reasoning_after_its_own_prefix():
 
     with (
         patch.object(model, "_apost", side_effect=post),
-        patch.object(model, "_require_reasoning_replay"),
+        patch.object(model, "_replays_inline", return_value=False),
     ):
         result = model.generate_until(instances)
     assert [answer.strip() for answer in result] == ["Q1", "Q2"]
@@ -291,7 +415,7 @@ def test_a_second_request_too_long_to_send_is_flagged():
 
     with (
         patch.object(model, "_post", side_effect=post),
-        patch.object(model, "_require_reasoning_replay"),
+        patch.object(model, "_replays_inline", return_value=False),
     ):
         result = model.generate_until([instance])
     assert len(sent) == 1  # the second request was not sent
@@ -303,7 +427,7 @@ def test_the_server_is_not_checked_when_nothing_was_reasoned():
     model = chat()
     prompt = prefixed_instance(model).args[0]
     with (
-        patch.object(model, "_require_reasoning_replay") as check,
+        patch.object(model, "_replays_inline") as check,
         patch.object(model, "model_call", return_value=response(content=" B.")),
     ):
         model._continue_after_think(["Whatever."], [prompt], [{"max_gen_toks": 100}])
