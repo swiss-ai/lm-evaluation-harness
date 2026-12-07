@@ -149,6 +149,26 @@ def render(messages, drops_reasoning=False):
     return text
 
 
+def test_a_template_that_trims_the_prefix_is_accepted():
+    """GLM's template renders the reasoning and strips the message's content."""
+    model = chat()
+    prompt = model.apply_chat_template(
+        [QUESTION, {"role": "assistant", "content": "Step by step.\n"}],
+        add_generation_prompt=False,
+    )
+
+    def post(payload, url=None):
+        if url.endswith("/tokenize"):
+            trimmed = [
+                {**m, "content": m["content"].strip()} for m in payload["messages"]
+            ]
+            return {"tokens": render(trimmed)}
+        return {"prompt": payload["tokens"]}
+
+    with patch.object(model, "_post", side_effect=post):
+        model._require_reasoning_replay(prompt)
+
+
 def server(model, drops_reasoning=False, fail=None):
     """Patch the model's POSTs to a /tokenize and /detokenize that render ``render``."""
     calls = []

@@ -390,7 +390,8 @@ class LocalChatCompletion(LocalCompletionsAPI):
                 f"renders an assistant message with reasoning ({error!r}); not checked."
             )
             return
-        prefix = messages[-1]["content"]
+        # templates may trim a message's content (GLM drops a prefix's last newline)
+        prefix = messages[-1]["content"].strip()
         after = rendered.partition(probe)[2]
         between = after[: after.rfind(prefix)] if prefix in after else ""
         if probe not in rendered or close not in between:
