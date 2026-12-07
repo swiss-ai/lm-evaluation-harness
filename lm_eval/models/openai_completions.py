@@ -6,7 +6,12 @@ from operator import itemgetter
 from typing import Any
 
 from lm_eval.api.registry import register_model
-from lm_eval.models.api_models import Generation, JsonChatStr, TemplateAPI
+from lm_eval.models.api_models import (
+    Generation,
+    JsonChatStr,
+    PrefixedChat,
+    TemplateAPI,
+)
 from lm_eval.models.utils import cap_stop_sequences, handle_stop_sequences
 
 
@@ -278,6 +283,7 @@ class LocalChatCompletion(LocalCompletionsAPI):
         self.unfinished_reasoning = unfinished_reasoning
         self.replay_reasoning = bool(replay_reasoning)
         self.skip_overlong_prompts = bool(skip_overlong_prompts)
+        self._reasoning_replay_checked = False
         if (self.unfinished_reasoning == "empty" or self.replay_reasoning) and not (
             self.think_start_token and self.think_end_token
         ):
@@ -317,7 +323,83 @@ class LocalChatCompletion(LocalCompletionsAPI):
             else message
             for message in chat_history
         ]
-        return JsonChatStr(json.dumps(chat_history, ensure_ascii=False))
+        full = json.dumps(chat_history, ensure_ascii=False)
+        if not self._holds_prefix(chat_history):
+            return JsonChatStr(full)
+        # The prefix belongs after the reasoning: generate_until sends the history
+        # without it first, then the reasoning and the prefix (see PrefixedChat).
+        return PrefixedChat(
+            full,
+            json.dumps(chat_history[:-1], ensure_ascii=False),
+            (self.think_start_token or "", self.think_end_token),
+        )
+
+    def _holds_prefix(self, chat_history: list[dict]) -> bool:
+        """Whether the history ends in a task gen_prefix to move after the reasoning."""
+        return bool(
+            self.after_think_prefix
+            and self.think_end_token
+            and chat_history
+            and chat_history[-1].get("role") == "assistant"
+            and isinstance(chat_history[-1].get("content"), str)
+            and chat_history[-1]["content"]
+        )
+
+    def _continuation_text(self, text: str) -> str:
+        # Sent after the close, the continuation has no close of its own: the server's
+        # parser files it under `reasoning` (_message_text wraps it in the think
+        # tokens). Either field, it is the answer.
+        if self.think_start_token:
+            text = text.removeprefix(self.think_start_token)
+        return text.replace(self.think_end_token, "", 1)
+
+    def _continue_after_think(self, texts, prefixed, gen_kwargs_list):
+        held = next((p for p in prefixed if p is not None), None)
+        if held is not None:
+            self._require_reasoning_replay(held)
+        return super()._continue_after_think(texts, prefixed, gen_kwargs_list)
+
+    def _require_reasoning_replay(self, held: PrefixedChat) -> None:
+        """Once per run, ask the server how it renders an assistant message with
+        reasoning and a prefix: a template that drops the reasoning would have the
+        model answer without it, silently. A server that cannot render (no
+        /tokenize, as vLLM serves) is not checked."""
+        if self._reasoning_replay_checked:
+            return
+        self._reasoning_replay_checked = True
+        probe = "lm_eval_reasoning_probe"
+        close = self.think_end_token
+        messages = json.loads(held.after_think(f"{probe}{close}").prompt)
+        body = {
+            "model": self.model,
+            "messages": messages,
+            "add_generation_prompt": False,
+            "continue_final_message": True,
+        }
+        if self.chat_template_args:
+            body["chat_template_kwargs"] = dict(self.chat_template_args)
+        root = self.base_url.partition("/v1/")[0]
+        try:
+            tokens = self._post(body, url=f"{root}/tokenize")["tokens"]
+            rendered = self._post(
+                {"model": self.model, "tokens": tokens}, url=f"{root}/detokenize"
+            )["prompt"]
+        except (OSError, KeyError, ValueError) as error:
+            eval_logger.warning(
+                "gen_prefix after the reasoning: could not ask the server how it "
+                f"renders an assistant message with reasoning ({error!r}); not checked."
+            )
+            return
+        prefix = messages[-1]["content"]
+        after = rendered.partition(probe)[2]
+        between = after[: after.rfind(prefix)] if prefix in after else ""
+        if probe not in rendered or close not in between:
+            raise RuntimeError(
+                "The server's chat template does not render an assistant message's "
+                f"`reasoning` before its prefix (rendered: ...{rendered[-200:]!r}), "
+                "so a gen_prefix after the reasoning would be answered without it. "
+                "Use --api-endpoint completions for these tasks."
+            )
 
     def _after_reasoning(self, text: str, until) -> str:
         closed = self.think_end_token in text
