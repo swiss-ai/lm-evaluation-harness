@@ -1510,7 +1510,10 @@ class TemplateAPI(TemplateLM):
                         contexts,
                         cache_keys=[None] * len(contexts),
                         generate=True,
-                        gen_kwargs=sent,
+                        # one seed for all travels here, differing ones per request
+                        gen_kwargs={**sent, "seed": seeds[0]}
+                        if seeds[0] is not None
+                        else sent,
                         request_seeds=seeds if len(set(seeds)) > 1 else None,
                     )
                 )
@@ -1593,6 +1596,8 @@ class TemplateAPI(TemplateLM):
                 gen_kwargs = {**gen_kwargs, "seed": seed}
             seeded_gen_kwargs.append(gen_kwargs)
         all_gen_kwargs = seeded_gen_kwargs
+        # per request, in request order: the loops below rebind all_gen_kwargs to a chunk's
+        request_gen_kwargs = seeded_gen_kwargs
 
         if self.tokenized_requests:
             encodings_list = self.tok_encode(
@@ -1727,7 +1732,7 @@ class TemplateAPI(TemplateLM):
 
         res = re_ord.get_original(res)
         if any(p is not None for p in prefixed):
-            res = self._continue_after_think(res, prefixed, list(all_gen_kwargs))
+            res = self._continue_after_think(res, prefixed, request_gen_kwargs)
         # Per-response length and thinking-format info on the raw generation, as on
         # vllm/sglang (thinking_* only with a close token known).
         hf_tokenizer = (

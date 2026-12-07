@@ -379,6 +379,62 @@ def test_concurrent_requests_continue_each_reasoning_after_its_own_prefix():
     assert [answer.strip() for answer in result] == ["Q1", "Q2"]
 
 
+@pytest.mark.parametrize("differing", [False, True])
+@pytest.mark.parametrize("num_concurrent", [1, 8])
+def test_each_second_request_keeps_its_own_generation_settings(
+    num_concurrent, differing
+):
+    """The requests are sent sorted (longest first) and in chunks: each second request
+    still takes its seed, temperature and stop from its own request."""
+    model = chat(num_concurrent=num_concurrent)
+    questions = ["Q0", "Q1 long", "Q2 much longer"]
+    instances = [
+        Instance(
+            request_type="generate_until",
+            doc={},
+            arguments=(
+                model.apply_chat_template(
+                    [{"role": "user", "content": q}, PREFIX],
+                    add_generation_prompt=False,
+                ),
+                {
+                    "until": [f"END{i}" if differing else "END"],
+                    "temperature": 0.5 + (i / 10 if differing else 0),
+                    "max_gen_toks": 100,
+                },
+            ),
+            idx=i,
+        )
+        for i, q in enumerate(questions)
+    ]
+    firsts, seconds = {}, {}
+
+    def reply(payload):
+        asked = payload["messages"][0]["content"]
+        settings = payload["seed"], payload["temperature"]
+        if payload["messages"][-1]["role"] == "assistant":
+            seconds[asked] = settings
+            i = questions.index(asked)
+            end = f"END{i}" if differing else "END"
+            return response(content=f" {asked}{end} more")
+        firsts[asked] = settings
+        return response("Whatever.", reasoning="thought")
+
+    async def areply(session, payload):
+        return reply(payload)
+
+    with (
+        patch.object(model, "_post", side_effect=reply),
+        patch.object(model, "_apost", side_effect=areply),
+        patch.object(model, "_replays_inline", return_value=False),
+    ):
+        result = model.generate_until(instances)
+
+    assert len({seed for seed, _ in firsts.values()}) == 3
+    assert seconds == firsts
+    assert [answer.strip() for answer in result] == questions
+
+
 class ContentTemplate:
     """A client tokenizer whose template reads ``reasoning_content`` (as Qwen3's),
     one token per word."""

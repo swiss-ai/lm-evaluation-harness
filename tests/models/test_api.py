@@ -1473,6 +1473,54 @@ def test_gen_prefix_is_rendered_after_the_reasoning_by_the_template(
     assert [answer.strip() for answer in result] == ["B"]
 
 
+@pytest.mark.parametrize("num_concurrent", [1, 8])
+def test_a_continued_gen_prefix_keeps_its_requests_seed(num_concurrent):
+    """Text prompts are sent longest first: the second request of each still carries
+    the seed of its own first one."""
+    model = _prefix_model(think_end_token="</think>", num_concurrent=num_concurrent)  # noqa: S106
+    model.tokenizer.eos_token = "</s>"  # noqa: S105
+    questions = ["Q0?", "Q1, longer?", "Q2, the longest of them?"]
+    instances = [
+        Instance(
+            request_type="generate_until",
+            doc={},
+            arguments=(
+                model.apply_chat_template(
+                    [
+                        {"role": "user", "content": q},
+                        {"role": "assistant", "content": "The best answer is"},
+                    ],
+                    add_generation_prompt=False,
+                ),
+                {"until": [], "temperature": 0.5, "max_gen_toks": 100},
+            ),
+            idx=i,
+        )
+        for i, q in enumerate(questions)
+    ]
+    firsts, seconds = {}, {}
+
+    def reply(payload):
+        prompt = payload["prompt"]
+        asked = next(q for q in questions if q in prompt)
+        second = "</think>" in prompt
+        (seconds if second else firsts)[asked] = payload["seed"]
+        text = " B." if second else "thought</think>"
+        return {"choices": [{"index": 0, "text": text, "finish_reason": "stop"}]}
+
+    async def areply(session, payload):
+        return reply(payload)
+
+    with (
+        patch.object(model, "_post", side_effect=lambda p, url=None: reply(p)),
+        patch.object(model, "_apost", side_effect=areply),
+    ):
+        model.generate_until(instances)
+
+    assert len(set(firsts.values())) == 3
+    assert seconds == firsts
+
+
 @pytest.mark.parametrize("template", [_PrefixTokenizer, _ThinkingTemplate])
 def test_gen_prefix_prompt_survives_the_request_cache(template):
     model = _prefix_model(
