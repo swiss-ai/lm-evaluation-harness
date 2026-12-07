@@ -1473,6 +1473,41 @@ def test_gen_prefix_is_rendered_after_the_reasoning_by_the_template(
     assert [answer.strip() for answer in result] == ["B"]
 
 
+class _OpenThinkTemplate:
+    """As DeepSeek-R1's: the generation prompt opens the think block, an assistant
+    message is written with its content alone."""
+
+    def apply_chat_template(
+        self, messages, tokenize=False, add_generation_prompt=True, **kwargs
+    ):
+        text = "".join(f"<{m['role']}>{m['content']}" for m in messages)
+        return text + ("<assistant><think>\n" if add_generation_prompt else "")
+
+
+def test_gen_prefix_moves_after_reasoning_the_generation_prompt_opened():
+    model = _prefix_model(think_start_token="<think>", think_end_token="</think>")  # noqa: S106
+    model.tokenizer = _OpenThinkTemplate()
+    instance = _prefix_instance(model)
+    assert str(instance.args[0]) == "<user>Q?<assistant>The best answer is"
+    prompts: list[str] = []
+    replies = iter(["it is B\n</think>\n\nWhatever.", " B."])
+
+    def model_call(messages, generate=True, gen_kwargs=None, **_):
+        prompts.append(messages[0])
+        return {
+            "choices": [{"index": 0, "text": next(replies), "finish_reason": "stop"}]
+        }
+
+    with patch.object(model, "model_call", side_effect=model_call):
+        result = model.generate_until([instance])
+
+    assert prompts == [
+        "<user>Q?<assistant><think>\n",
+        "<user>Q?<assistant><think>\nit is B\n</think>The best answer is",
+    ]
+    assert [answer.strip() for answer in result] == ["B"]
+
+
 @pytest.mark.parametrize("template", [_PrefixTokenizer, _ThinkingTemplate])
 def test_gen_prefix_prompt_survives_the_request_cache(template):
     model = _prefix_model(
