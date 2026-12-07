@@ -76584,6 +76584,11 @@
       "tags": [],
       "yaml_path": "medmcqa/medmcqa.yaml"
     },
+    "medmcqa_cot": {
+      "kind": "TASK",
+      "tags": [],
+      "yaml_path": "medmcqa/medmcqa_cot.yaml"
+    },
     "medqa_4options": {
       "kind": "TASK",
       "tags": [],
@@ -119920,6 +119925,6 @@
       "yaml_path": "zhoblimp/you_yige.yaml"
     }
   },
-  "entry_count": 16347,
+  "entry_count": 16348,
   "schema_version": 1
 }
