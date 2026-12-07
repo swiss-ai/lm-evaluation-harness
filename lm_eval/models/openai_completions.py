@@ -5,6 +5,9 @@ from functools import cached_property
 from operator import itemgetter
 from typing import Any
 
+import requests
+from tenacity import retry, retry_if_exception, stop_after_attempt, wait_exponential
+
 from lm_eval.api.registry import register_model
 from lm_eval.models.api_models import (
     Generation,
@@ -20,6 +23,14 @@ eval_logger = logging.getLogger(__name__)
 # Separates a chat response's text from its structured tool calls (JSON) in the
 # string generate_until returns; tasks that send "tools" split on it.
 TOOL_CALLS_MARKER = "<|lm_eval_tool_calls|>"
+
+
+def _is_transient(error: BaseException) -> bool:
+    """Whether a request that failed this way may succeed when sent again."""
+    if isinstance(error, (requests.ConnectionError, requests.Timeout)):
+        return True
+    status = getattr(getattr(error, "response", None), "status_code", None)
+    return status in (429, 500, 502, 503, 504)
 
 
 @register_model("local-completions")
@@ -375,7 +386,8 @@ class LocalChatCompletion(LocalCompletionsAPI):
         think tokens, for a template that drops the field (Apertus 1.5). The server
         is asked how it renders both (/tokenize, as vLLM serves it), else the client
         tokenizer's template is. A template that keeps the reasoning neither way
-        would have the model answer without it, silently: that raises."""
+        would have the model answer without it, silently: that raises. So does a
+        server that keeps failing: that says nothing about its template."""
         if self._inline_replay is not None:
             return self._inline_replay
         for source, render in (
@@ -384,7 +396,9 @@ class LocalChatCompletion(LocalCompletionsAPI):
         ):
             try:
                 inline = self._replay_form(held, render)
-            except Exception as error:  # noqa: BLE001 - no /tokenize, no template
+            except Exception as error:  # no /tokenize, no template
+                if _is_transient(error):
+                    raise
                 eval_logger.warning(
                     "gen_prefix after the reasoning: could not render with the "
                     f"{source}'s template ({error!r})."
@@ -418,7 +432,9 @@ class LocalChatCompletion(LocalCompletionsAPI):
             try:
                 rendered = render(messages, continue_final=True)
             except Exception as error:
-                if not inline:
+                # a server refuses with 400; the client template just raises
+                status = getattr(getattr(error, "response", None), "status_code", None)
+                if not inline or _is_transient(error) or status not in (None, 400):
                     raise
                 # the field form rendered, so it is this text that is refused: a
                 # template that cuts it leaves nothing to continue
@@ -450,10 +466,16 @@ class LocalChatCompletion(LocalCompletionsAPI):
         if self.chat_template_args:
             body["chat_template_kwargs"] = dict(self.chat_template_args)
         root = (self.base_url or "").partition("/v1/")[0]
-        tokens = self._post(body, url=f"{root}/tokenize")["tokens"]
-        return self._post(
-            {"model": self.model, "tokens": tokens}, url=f"{root}/detokenize"
-        )["prompt"]
+        post = retry(
+            retry=retry_if_exception(_is_transient),
+            stop=stop_after_attempt(self.max_retries),
+            wait=wait_exponential(multiplier=0.5, min=1, max=10),
+            reraise=True,
+        )(self._post)
+        tokens = post(body, url=f"{root}/tokenize")["tokens"]
+        return post({"model": self.model, "tokens": tokens}, url=f"{root}/detokenize")[
+            "prompt"
+        ]
 
     def _client_render(self, messages: list[dict], continue_final: bool) -> str:
         if self.tokenizer_backend != "huggingface" or not getattr(

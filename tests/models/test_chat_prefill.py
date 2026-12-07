@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 import dill
 import pytest
+import requests
 
 from lm_eval.api.instance import Instance
 from lm_eval.models.api_models import JsonChatStr, PrefixedChat
@@ -252,12 +253,59 @@ def test_a_template_that_keeps_only_the_text_gets_the_reasoning_in_it():
     assert result == ["<think>it is B</think> B."]
 
 
+def http_error(status):
+    reply = requests.Response()
+    reply.status_code = status
+    return requests.HTTPError(str(status), response=reply)
+
+
+def flaky(error, failing):
+    """``render_text_only``, raising ``error`` on the renders numbered in ``failing``."""
+    count = 0
+
+    def template(messages, continue_final=True):
+        nonlocal count
+        count += 1
+        if count in failing:
+            raise error
+        return render_text_only(messages, continue_final=continue_final)
+
+    return template
+
+
+# the renders: the field form, the text form, the generation prompt
+@pytest.mark.parametrize("failing", [1, 2, 3])
+@pytest.mark.parametrize(
+    "error", [requests.ReadTimeout(), requests.ConnectionError(), http_error(503)]
+)
+def test_a_render_that_fails_once_is_sent_again(error, failing):
+    model = chat()
+    patched, _ = server(model, flaky(error, {failing}))
+    with patched, patch("tenacity.nap.time.sleep"):
+        assert model._replays_inline(prefixed_instance(model).args[0]) is True
+
+
+@pytest.mark.parametrize("first_failing", [1, 2, 3])
+def test_a_server_that_keeps_failing_decides_nothing(first_failing):
+    model = chat()
+    patched, _ = server(
+        model, flaky(http_error(503), range(first_failing, first_failing + 100))
+    )
+    with (
+        patched,
+        patch("tenacity.nap.time.sleep"),
+        pytest.raises(requests.HTTPError),
+    ):
+        model._replays_inline(prefixed_instance(model).args[0])
+    assert model._inline_replay is None
+
+
 def test_a_template_whose_cut_makes_the_server_refuse_is_refused():
     """vLLM answers 400 to a continued message the template cut (DeepSeek-R1's)."""
 
     def template(messages, continue_final=True):
         if continue_final and "</think>" in messages[-1]["content"]:
-            raise OSError("400: the final message does not appear in the chat")
+            raise http_error(400)
         return render_text_only(messages, continue_final=continue_final)
 
     model = chat()
