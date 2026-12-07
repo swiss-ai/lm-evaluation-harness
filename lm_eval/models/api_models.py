@@ -1016,8 +1016,17 @@ class TemplateAPI(TemplateLM):
             # messages carry.
             if getattr(tok, "chat_template", None):
                 try:
+                    # the server hands a message's `reasoning` to its template,
+                    # which may read it as `reasoning_content`
                     message = tok.apply_chat_template(
-                        message, add_generation_prompt=True, tokenize=False
+                        [
+                            {**m, "reasoning_content": m["reasoning"]}
+                            if m.get("reasoning")
+                            else m
+                            for m in message
+                        ],
+                        add_generation_prompt=True,
+                        tokenize=False,
                     )
                 except Exception:  # noqa: BLE001 - fall back to the estimate
                     return sum(self._chat_message_tokens(m) for m in message)
@@ -1511,7 +1520,15 @@ class TemplateAPI(TemplateLM):
                     + ("" if answer is None else self._continuation_text(str(answer)))
                 )
                 merged.finish_reason = getattr(answer, "finish_reason", None)
-                merged.generation_info = getattr(texts[i], "generation_info", None)
+                # either request's flags (a second one too long to send is empty)
+                flags = [
+                    getattr(part, "generation_info", None) or {}
+                    for part in (texts[i], answer)
+                ]
+                merged.generation_info = {
+                    key: max(flag.get(key, 0) for flag in flags)
+                    for key in flags[0] | flags[1]
+                } or None
                 texts[i] = merged
         return texts
 

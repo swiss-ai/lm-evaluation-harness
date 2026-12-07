@@ -348,13 +348,20 @@ class LocalChatCompletion(LocalCompletionsAPI):
     def _continuation_text(self, text: str) -> str:
         # Sent after the close, the continuation has no close of its own: the server's
         # parser files it under `reasoning` (_message_text wraps it in the think
-        # tokens). Either field, it is the answer.
-        if self.think_start_token:
-            text = text.removeprefix(self.think_start_token)
-        return text.replace(self.think_end_token, "", 1)
+        # tokens). Either field, it is the answer; a reasoning that did close is not.
+        if self.think_end_token in text:
+            return text.split(self.think_end_token, 1)[1]
+        return text.removeprefix(self.think_start_token or "")
 
     def _continue_after_think(self, texts, prefixed, gen_kwargs_list):
-        held = next((p for p in prefixed if p is not None), None)
+        held = next(
+            (
+                p
+                for text, p in zip(texts, prefixed, strict=True)
+                if p is not None and self.think_end_token in str(text)
+            ),
+            None,
+        )
         if held is not None:
             self._require_reasoning_replay(held)
         return super()._continue_after_think(texts, prefixed, gen_kwargs_list)
@@ -378,7 +385,7 @@ class LocalChatCompletion(LocalCompletionsAPI):
         }
         if self.chat_template_args:
             body["chat_template_kwargs"] = dict(self.chat_template_args)
-        root = self.base_url.partition("/v1/")[0]
+        root = (self.base_url or "").partition("/v1/")[0]
         try:
             tokens = self._post(body, url=f"{root}/tokenize")["tokens"]
             rendered = self._post(

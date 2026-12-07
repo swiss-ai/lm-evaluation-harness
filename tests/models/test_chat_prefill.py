@@ -253,3 +253,65 @@ def test_concurrent_requests_continue_each_reasoning_after_its_own_prefix():
     ):
         result = model.generate_until(instances)
     assert [answer.strip() for answer in result] == ["Q1", "Q2"]
+
+
+class ContentTemplate:
+    """A client tokenizer whose template reads ``reasoning_content`` (as Qwen3's),
+    one token per word."""
+
+    chat_template = "yes"
+    eos_token = bos_token = None
+    all_special_tokens: list = []
+
+    def apply_chat_template(self, messages, **_):
+        return " ".join(
+            f"{m.get('reasoning_content', '')} {m['content']}" for m in messages
+        )
+
+    def encode(self, text, add_special_tokens=False):
+        return text.split()
+
+
+def test_replayed_reasoning_counts_towards_the_context():
+    model = chat()
+    model.tokenizer_backend, model.tokenizer = "huggingface", ContentTemplate()
+    messages = [QUESTION, {**PREFIX, "reasoning": "word " * 100}]
+    assert model._prompt_token_count(messages) > 100
+
+
+def test_a_second_request_too_long_to_send_is_flagged():
+    model = chat(skip_overlong_prompts=True, clamp_gen_toks=True, max_length=300)
+    model.tokenizer_backend, model.tokenizer = "huggingface", ContentTemplate()
+    instance = prefixed_instance(model)
+    sent = []
+
+    def post(payload, url=None):
+        sent.append(payload)
+        return response("Whatever.", reasoning="word " * 400)
+
+    with (
+        patch.object(model, "_post", side_effect=post),
+        patch.object(model, "_require_reasoning_replay"),
+    ):
+        result = model.generate_until([instance])
+    assert len(sent) == 1  # the second request was not sent
+    assert result == [""]
+    assert instance.length_info[0]["generation_prompt_too_long"] == 1
+
+
+def test_the_server_is_not_checked_when_nothing_was_reasoned():
+    model = chat()
+    prompt = prefixed_instance(model).args[0]
+    with (
+        patch.object(model, "_require_reasoning_replay") as check,
+        patch.object(model, "model_call", return_value=response(content=" B.")),
+    ):
+        model._continue_after_think(["Whatever."], [prompt], [{"max_gen_toks": 100}])
+    check.assert_not_called()
+
+
+def test_reasoning_in_the_continuation_is_not_part_of_the_answer():
+    result, _ = run(
+        chat(), response("Whatever."), response(" B.", reasoning="maybe A")
+    )
+    assert [answer.strip() for answer in result] == ["B"]
