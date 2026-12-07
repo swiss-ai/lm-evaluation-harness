@@ -69951,6 +69951,16 @@
       ],
       "yaml_path": null
     },
+    "llmjp_jamcqa": {
+      "kind": "TASK",
+      "tags": [],
+      "yaml_path": "llmjp/llmjp_jamcqa.yaml"
+    },
+    "llmjp_jmmlu": {
+      "kind": "TASK",
+      "tags": [],
+      "yaml_path": "llmjp/llmjp_jmmlu.yaml"
+    },
     "lm_syneval": {
       "kind": "GROUP",
       "tags": [],
@@ -119920,6 +119930,6 @@
       "yaml_path": "zhoblimp/you_yige.yaml"
     }
   },
-  "entry_count": 16347,
+  "entry_count": 16349,
   "schema_version": 1
 }
