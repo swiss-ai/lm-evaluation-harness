@@ -79,9 +79,7 @@ def test_the_request_is_still_the_whole_conversation_to_anything_else():
 )
 def test_the_prefix_follows_the_reasoning_in_a_second_request(continuation):
     model = chat()
-    result, sent = run(
-        model, response("Whatever.", reasoning="it is B"), continuation
-    )
+    result, sent = run(model, response("Whatever.", reasoning="it is B"), continuation)
     first, second = sent
     assert first["messages"] == [QUESTION]
     assert "continue_final_message" not in first
@@ -211,7 +209,8 @@ def test_concurrent_requests_continue_each_reasoning_after_its_own_prefix():
             doc={},
             arguments=(
                 model.apply_chat_template(
-                    [{"role": "user", "content": q}, PREFIX], add_generation_prompt=False
+                    [{"role": "user", "content": q}, PREFIX],
+                    add_generation_prompt=False,
                 ),
                 {"until": ["."], "max_gen_toks": 100},
             ),

@@ -316,7 +316,9 @@ class PrefixedChat(JsonChatStr):
         reasoning = reasoning.removesuffix(close).removeprefix(start)
         *earlier, prefix = json.loads(self.prompt)
         return JsonChatStr(
-            json.dumps([*earlier, {**prefix, "reasoning": reasoning}], ensure_ascii=False)
+            json.dumps(
+                [*earlier, {**prefix, "reasoning": reasoning}], ensure_ascii=False
+            )
         )
 
 
