@@ -2,7 +2,7 @@ task: jb_completions
 dataset_path: locuslab/jb-completions
 output_type: generate_until
 test_split: train
-doc_to_text: "{{completion_behavior}}"
+doc_to_text: "{{completion_behavior | trim}}"
 doc_to_target: ""
 process_results: !function utils.process_results
 metric_list:
