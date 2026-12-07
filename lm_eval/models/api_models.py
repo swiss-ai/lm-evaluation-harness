@@ -792,6 +792,14 @@ class TemplateAPI(TemplateLM):
         if self.tokenizer_backend is None:
             return [string]
         elif self.tokenizer_backend == "huggingface":
+            if self.bos_by_client and not isinstance(string, str):
+                # each prompt says for itself whether its template wrote the BOS
+                return [
+                    self.tok_encode(
+                        s, left_truncate_len, add_special_tokens, truncation
+                    )
+                    for s in string
+                ]
             # by default for CausalLM - false or self.add_bos_token is set
             if not add_special_tokens:
                 add_special_tokens = False or self.add_bos_token
@@ -1485,9 +1493,20 @@ class TemplateAPI(TemplateLM):
             for _, reasoning, held, _ in members:
                 # without reasoning, the prompt with the prefix up front
                 context = held.after_think(reasoning) if reasoning else held.upfront()
-                if self.add_bos_token and self.tokenizer_backend == "huggingface":
+                if (
+                    not self.tokenized_requests
+                    and self.add_bos_token
+                    and self.tokenizer_backend == "huggingface"
+                ):
                     context = self._with_bos_text(context)
                 contexts.append(context)
+            if self.tokenized_requests:
+                # as the first request: sent as text, the server's tokenizer would add
+                # a BOS next to the template's. Not truncated, so that a long reasoning
+                # never costs the question: the server refuses what does not fit.
+                contexts = self.tok_encode(
+                    contexts, add_special_tokens=self.add_bos_token
+                )
             seeds = [gen_kwargs_list[i].get("seed") for i, *_ in members]
             sent = self._sent_gen_kwargs(kw)
             if self._concurrent <= 1:

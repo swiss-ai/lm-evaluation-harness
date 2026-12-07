@@ -1,6 +1,8 @@
 """bos_by_client: the server is told not to add special tokens, so the BOS the model gets is
 exactly the one the client wrote (API models that send text prompts)."""
 
+from unittest.mock import patch
+
 import pytest
 
 
@@ -10,6 +12,7 @@ pytest.importorskip("transformers")
 from tokenizers import Tokenizer, models, pre_tokenizers, processors
 from transformers import PreTrainedTokenizerFast
 
+from lm_eval.api.instance import Instance
 from lm_eval.models.openai_completions import LocalCompletionsAPI
 
 
@@ -40,13 +43,13 @@ def _tokenizer(tmp_path, name, adds_bos: bool, with_template: bool):
     return str(path)
 
 
-def _model(path, **kwargs):
+def _model(path, tokenized_requests=False, **kwargs):
     return LocalCompletionsAPI(
         model="m",
         base_url="http://x/v1/completions",
         tokenizer_backend="huggingface",
         tokenizer=path,
-        tokenized_requests=False,
+        tokenized_requests=tokenized_requests,
         **kwargs,
     )
 
@@ -145,3 +148,51 @@ def test_without_the_option_a_template_that_writes_bos_is_doubled_by_the_server(
     model = _model(path)
     rendered = model.apply_chat_template([{"role": "user", "content": "hi"}])
     assert _server_bos(path, rendered, add_special_tokens=True) == 2
+
+
+@pytest.mark.parametrize("num_concurrent", [1, 2])
+@pytest.mark.parametrize("bos_by_client", [True, False])
+@pytest.mark.parametrize("adds_bos", [True, False])
+def test_token_requests_before_and_after_the_reasoning_carry_one_bos(
+    tmp_path, adds_bos, bos_by_client, num_concurrent
+):
+    path = _tokenizer(tmp_path, "t", adds_bos=adds_bos, with_template=True)
+    model = _model(
+        path,
+        tokenized_requests=True,
+        bos_by_client=bos_by_client,
+        num_concurrent=num_concurrent,
+        think_end_token="</think>",  # noqa: S106
+    )
+    prompt = model.apply_chat_template(
+        [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "is"}],
+        add_generation_prompt=False,
+    )
+    instance = Instance(
+        request_type="generate_until",
+        doc={},
+        arguments=(prompt, {"until": [], "max_gen_toks": 10}),
+        idx=0,
+    )
+    sent, replies = [], iter(["Paris </think>", " Paris"])
+
+    def reply(payload):
+        # one prompt per request, as a list of token ids
+        ids = payload["prompt"]
+        sent.append(ids[0] if isinstance(ids[0], list) else ids)
+        text = next(replies)
+        return {"choices": [{"index": 0, "text": text, "finish_reason": "stop"}]}
+
+    async def areply(session, payload):
+        return reply(payload)
+
+    with (
+        patch.object(model, "_post", side_effect=reply),
+        patch.object(model, "_apost", side_effect=areply),
+    ):
+        model.generate_until([instance])
+
+    bos = model.tokenizer.bos_token_id
+    assert len(sent) == 2
+    assert [ids.count(bos) for ids in sent] == [1, 1]
+    assert [ids[0] for ids in sent] == [bos, bos]
