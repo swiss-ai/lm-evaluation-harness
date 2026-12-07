@@ -14,6 +14,7 @@ eval_logger = logging.getLogger(__name__)
 
 DEFAULT_SEQ_LENGTHS = [
     4096,
+    8192,
 ]
 
 
