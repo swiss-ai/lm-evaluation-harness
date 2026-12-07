@@ -74,6 +74,8 @@ doc_to_text: |
   選択肢：A.{{A}},B.{{B}},C.{{C}},D.{{D}}
   ### 応答:
 doc_to_target: "{{answer}}"
+# The prompt ends in a newline; no delimiter is added after it.
+target_delimiter: ""
 output_type: generate_until
 generation_kwargs:
   until: []

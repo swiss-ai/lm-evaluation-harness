@@ -47,6 +47,8 @@ doc_to_text: |
   選択肢: 1. {{choice0}}, 2. {{choice1}}, 3. {{choice2}}, 4. {{choice3}}
   ### 応答:
 doc_to_target: "{{answer_index + 1}}"
+# The prompt ends in a newline; no delimiter is added after it.
+target_delimiter: ""
 output_type: generate_until
 generation_kwargs:
   until: []
