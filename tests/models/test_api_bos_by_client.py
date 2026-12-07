@@ -196,3 +196,61 @@ def test_token_requests_before_and_after_the_reasoning_carry_one_bos(
     assert len(sent) == 2
     assert [ids.count(bos) for ids in sent] == [1, 1]
     assert [ids[0] for ids in sent] == [bos, bos]
+
+
+@pytest.mark.parametrize("batch_size", [1, 2])
+@pytest.mark.parametrize("num_concurrent", [1, 2])
+def test_token_requests_after_the_reasoning_are_clamped_to_the_context(
+    tmp_path, num_concurrent, batch_size
+):
+    path = _tokenizer(tmp_path, "t", adds_bos=True, with_template=True)
+    model = _model(
+        path,
+        tokenized_requests=True,
+        num_concurrent=num_concurrent,
+        batch_size=batch_size,
+        clamp_gen_toks=True,
+        max_length=2048,
+        think_end_token="</think>",  # noqa: S106
+    )
+    prompt = model.apply_chat_template(
+        [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "is"}],
+        add_generation_prompt=False,
+    )
+    instances = [
+        Instance(
+            request_type="generate_until",
+            doc={},
+            arguments=(prompt, {"until": [], "max_gen_toks": 10}),
+            idx=i,
+        )
+        for i in range(batch_size)  # one batch
+    ]
+    second = []
+
+    def reply(payload):
+        prompts = payload["prompt"]
+        prompts = prompts if isinstance(prompts[0], list) else [prompts]
+        first = payload["max_tokens"] == 10
+        if not first:
+            second.append(payload["max_tokens"])
+        text = "Paris </think>" if first else " Paris"
+        return {
+            "choices": [
+                {"index": i, "text": text, "finish_reason": "stop"}
+                for i in range(len(prompts))
+            ]
+        }
+
+    async def areply(session, payload):
+        return reply(payload)
+
+    with (
+        patch.object(model, "_post", side_effect=reply),
+        patch.object(model, "_apost", side_effect=areply),
+    ):
+        model.generate_until(instances)
+
+    # after_think_max_gen_toks (4096) does not fit a context of 2048
+    assert second
+    assert all(0 < max_tokens < 2048 for max_tokens in second)

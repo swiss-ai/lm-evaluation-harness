@@ -1045,6 +1045,11 @@ class TemplateAPI(TemplateLM):
             return len(tok.encode(message, add_special_tokens=False))
         if isinstance(message, list) and message and isinstance(message[0], str):
             return max(len(tok.encode(m, add_special_tokens=False)) for m in message)
+        # token ids (tokenized_requests): one prompt, or a batch of them
+        if isinstance(message, list) and message and isinstance(message[0], int):
+            return len(message)
+        if isinstance(message, list) and message and isinstance(message[0], list):
+            return max(len(ids) for ids in message)
         return None
 
     def _clamp_gen_toks(self, message, gen_kwargs: dict | None, generate: bool) -> None:
