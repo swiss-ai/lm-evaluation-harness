@@ -117,6 +117,10 @@ class PrefixedPrompt(str):
     def __getnewargs__(self):
         return str(self), self.head, self.before, self.after, self.markers
 
+    def upfront(self) -> str:
+        """The prompt with the prefix before any reasoning (nothing was reasoned)."""
+        return str(self)
+
     def after_think(self, reasoning: str) -> str:
         """The second prompt, for ``reasoning`` as generated, up to and including
         its close token."""
@@ -275,6 +279,47 @@ class JsonChatStr(NamedTuple):
 
     def encode(self, encoding):
         return self.prompt.encode(encoding)
+
+
+class PrefixedChat(JsonChatStr):
+    """A chat request whose last message is a task ``gen_prefix`` the model continues.
+
+    Behaves as the plain full request (its ``prompt`` holds all the messages). With a
+    thinking model the prefix belongs after the closed reasoning, so ``generate_until``
+    sends ``head`` (the messages without the prefix) first and then
+    ``after_think(reasoning)``: the messages with the reasoning and the prefix as one
+    assistant message, which the server continues.
+
+    Holds strings only: requests are pickled into the request cache.
+    """
+
+    head: JsonChatStr
+    markers: tuple[str, str]
+
+    def __new__(cls, prompt: str, head: str, markers: tuple[str, str]):
+        obj = super().__new__(cls, prompt)
+        obj.head = JsonChatStr(head)
+        obj.markers = tuple(markers)
+        return obj
+
+    def __getnewargs__(self):
+        return self.prompt, self.head.prompt, self.markers
+
+    def upfront(self) -> JsonChatStr:
+        """The request with the prefix before any reasoning (nothing was reasoned)."""
+        return JsonChatStr(self.prompt)
+
+    def after_think(self, reasoning: str) -> JsonChatStr:
+        """The second request, for ``reasoning`` as generated: the text the server's
+        reasoning parser took out of the answer, between the think tokens."""
+        start, close = self.markers
+        reasoning = reasoning.removesuffix(close).removeprefix(start)
+        *earlier, prefix = json.loads(self.prompt)
+        return JsonChatStr(
+            json.dumps(
+                [*earlier, {**prefix, "reasoning": reasoning}], ensure_ascii=False
+            )
+        )
 
 
 def create_image_prompt(
@@ -847,12 +892,13 @@ class TemplateAPI(TemplateLM):
         elif self.tokenizer_backend == "remote":
             return self.tokenizer.batch_decode(tokens)
 
-    def _post(self, payload: dict) -> dict:
-        """POST one payload and return the decoded JSON response."""
+    def _post(self, payload: dict, url: str | None = None) -> dict:
+        """POST one payload (to the model's endpoint unless ``url`` is given) and
+        return the decoded JSON response."""
         if self._rate_limiter is not None:
             self._rate_limiter.acquire()
         response = requests.post(
-            self.base_url,
+            url or self.base_url,
             json=payload,
             headers=self.header,
             verify=self.verify_certificate,
@@ -970,8 +1016,17 @@ class TemplateAPI(TemplateLM):
             # messages carry.
             if getattr(tok, "chat_template", None):
                 try:
+                    # the server hands a message's `reasoning` to its template,
+                    # which may read it as `reasoning_content`
                     message = tok.apply_chat_template(
-                        message, add_generation_prompt=True, tokenize=False
+                        [
+                            {**m, "reasoning_content": m["reasoning"]}
+                            if m.get("reasoning")
+                            else m
+                            for m in message
+                        ],
+                        add_generation_prompt=True,
+                        tokenize=False,
                     )
                 except Exception:  # noqa: BLE001 - fall back to the estimate
                     return sum(self._chat_message_tokens(m) for m in message)
@@ -1389,6 +1444,10 @@ class TemplateAPI(TemplateLM):
         markers = (before[len(head) :].strip(), after[: after.index(close)].strip())
         return PrefixedPrompt(full, head, before, after, (*markers, close))
 
+    def _continuation_text(self, text: str) -> str:
+        """The continuation of a gen_prefix as the server returned it."""
+        return text
+
     def _continue_after_think(self, texts, prefixed, gen_kwargs_list):
         """Second pass for requests whose gen_prefix was held back: continue each from
         its reasoning followed by the prefix and return ``reasoning + continuation``
@@ -1424,7 +1483,7 @@ class TemplateAPI(TemplateLM):
             contexts = []
             for _, reasoning, held, _ in members:
                 # without reasoning, the prompt with the prefix up front
-                context = held.after_think(reasoning) if reasoning else str(held)
+                context = held.after_think(reasoning) if reasoning else held.upfront()
                 if self.add_bos_token and self.tokenizer_backend == "huggingface":
                     context = self._with_bos_text(context)
                 contexts.append(context)
@@ -1456,9 +1515,20 @@ class TemplateAPI(TemplateLM):
                 )
                 answers = list(itertools.chain.from_iterable(results))
             for (i, reasoning, _, _), answer in zip(members, answers, strict=True):
-                merged = Generation(reasoning + ("" if answer is None else str(answer)))
+                merged = Generation(
+                    reasoning
+                    + ("" if answer is None else self._continuation_text(str(answer)))
+                )
                 merged.finish_reason = getattr(answer, "finish_reason", None)
-                merged.generation_info = getattr(texts[i], "generation_info", None)
+                # either request's flags (a second one too long to send is empty)
+                flags = [
+                    getattr(part, "generation_info", None) or {}
+                    for part in (texts[i], answer)
+                ]
+                merged.generation_info = {
+                    key: max(flag.get(key, 0) for flag in flags)
+                    for key in flags[0] | flags[1]
+                } or None
                 texts[i] = merged
         return texts
 
@@ -1503,10 +1573,13 @@ class TemplateAPI(TemplateLM):
             requests, all_gen_kwargs = zip(*(req.args for req in requests))
 
         # A gen_prefix held back until the reasoning is closed: send the prompt without it.
-        prefixed = [r if isinstance(r, PrefixedPrompt) else None for r in requests]
+        prefixed = [
+            r if isinstance(r, (PrefixedPrompt, PrefixedChat)) else None
+            for r in requests
+        ]
         if any(p is not None for p in prefixed):
             requests = tuple(
-                str(r.head) if p is not None else r
+                r.head if p is not None else r
                 for r, p in zip(requests, prefixed, strict=True)
             )
 
