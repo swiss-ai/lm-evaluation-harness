@@ -261,7 +261,7 @@ class ContentTemplate:
 
     chat_template = "yes"
     eos_token = bos_token = None
-    all_special_tokens: list = []
+    all_special_tokens = ()
 
     def apply_chat_template(self, messages, **_):
         return " ".join(
@@ -311,7 +311,5 @@ def test_the_server_is_not_checked_when_nothing_was_reasoned():
 
 
 def test_reasoning_in_the_continuation_is_not_part_of_the_answer():
-    result, _ = run(
-        chat(), response("Whatever."), response(" B.", reasoning="maybe A")
-    )
+    result, _ = run(chat(), response("Whatever."), response(" B.", reasoning="maybe A"))
     assert [answer.strip() for answer in result] == ["B"]
