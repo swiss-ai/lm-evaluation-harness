@@ -415,7 +415,18 @@ class LocalChatCompletion(LocalCompletionsAPI):
         for inline in (False, True) if start else (False,):
             held.inline = inline
             messages = json.loads(held.after_think(f"{start}{probe}{close}").prompt)
-            rendered = render(messages, continue_final=True)
+            try:
+                rendered = render(messages, continue_final=True)
+            except Exception as error:
+                if not inline:
+                    raise
+                # the field form rendered, so it is this text that is refused: a
+                # template that cuts it leaves nothing to continue
+                eval_logger.warning(
+                    "gen_prefix after the reasoning: the template cannot continue "
+                    f"a text with the reasoning in it ({error!r})."
+                )
+                return None
             # templates may trim a message's content (GLM drops its last newline)
             content = messages[-1]["content"].strip()
             if inline:

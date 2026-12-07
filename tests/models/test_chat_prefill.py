@@ -252,6 +252,20 @@ def test_a_template_that_keeps_only_the_text_gets_the_reasoning_in_it():
     assert result == ["<think>it is B</think> B."]
 
 
+def test_a_template_whose_cut_makes_the_server_refuse_is_refused():
+    """vLLM answers 400 to a continued message the template cut (DeepSeek-R1's)."""
+
+    def template(messages, continue_final=True):
+        if continue_final and "</think>" in messages[-1]["content"]:
+            raise OSError("400: the final message does not appear in the chat")
+        return render_text_only(messages, continue_final=continue_final)
+
+    model = chat()
+    patched, _ = server(model, template)
+    with patched, pytest.raises(RuntimeError, match="neither"):
+        second_pass(model)
+
+
 def test_the_text_is_not_used_without_an_open_token():
     model = chat(think_start_token=None)
     patched, _ = server(model, render_text_only)
