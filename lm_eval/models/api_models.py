@@ -288,13 +288,15 @@ class PrefixedChat(JsonChatStr):
     thinking model the prefix belongs after the closed reasoning, so ``generate_until``
     sends ``head`` (the messages without the prefix) first and then
     ``after_think(reasoning)``: the messages with the reasoning and the prefix as one
-    assistant message, which the server continues.
+    assistant message, which the server continues. The reasoning travels in that
+    message's ``reasoning`` field, or with ``inline`` in its text.
 
     Holds strings only: requests are pickled into the request cache.
     """
 
     head: JsonChatStr
     markers: tuple[str, str]
+    inline: bool = False
 
     def __new__(cls, prompt: str, head: str, markers: tuple[str, str]):
         obj = super().__new__(cls, prompt)
@@ -313,13 +315,12 @@ class PrefixedChat(JsonChatStr):
         """The second request, for ``reasoning`` as generated: the text the server's
         reasoning parser took out of the answer, between the think tokens."""
         start, close = self.markers
-        reasoning = reasoning.removesuffix(close).removeprefix(start)
         *earlier, prefix = json.loads(self.prompt)
-        return JsonChatStr(
-            json.dumps(
-                [*earlier, {**prefix, "reasoning": reasoning}], ensure_ascii=False
-            )
-        )
+        if self.inline:
+            prefix["content"] = reasoning + prefix["content"]
+        else:
+            prefix["reasoning"] = reasoning.removesuffix(close).removeprefix(start)
+        return JsonChatStr(json.dumps([*earlier, prefix], ensure_ascii=False))
 
 
 def create_image_prompt(

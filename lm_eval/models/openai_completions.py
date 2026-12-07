@@ -283,7 +283,7 @@ class LocalChatCompletion(LocalCompletionsAPI):
         self.unfinished_reasoning = unfinished_reasoning
         self.replay_reasoning = bool(replay_reasoning)
         self.skip_overlong_prompts = bool(skip_overlong_prompts)
-        self._reasoning_replay_checked = False
+        self._inline_replay: bool | None = None  # see _replays_inline
         if (self.unfinished_reasoning == "empty" or self.replay_reasoning) and not (
             self.think_start_token and self.think_end_token
         ):
@@ -363,51 +363,104 @@ class LocalChatCompletion(LocalCompletionsAPI):
             None,
         )
         if held is not None:
-            self._require_reasoning_replay(held)
+            inline = self._replays_inline(held)
+            for request in prefixed:
+                if request is not None:
+                    request.inline = inline
         return super()._continue_after_think(texts, prefixed, gen_kwargs_list)
 
-    def _require_reasoning_replay(self, held: PrefixedChat) -> None:
-        """Once per run, ask the server how it renders an assistant message with
-        reasoning and a prefix: a template that drops the reasoning would have the
-        model answer without it, silently. A server that cannot render (no
-        /tokenize, as vLLM serves) is not checked."""
-        if self._reasoning_replay_checked:
-            return
-        self._reasoning_replay_checked = True
+    def _replays_inline(self, held: PrefixedChat) -> bool:
+        """Once per run, how the second request hands the reasoning back: False, in
+        the message's ``reasoning`` field; True, written into its text between the
+        think tokens, for a template that drops the field (Apertus 1.5). The server
+        is asked how it renders both (/tokenize, as vLLM serves it), else the client
+        tokenizer's template is. A template that keeps the reasoning neither way
+        would have the model answer without it, silently: that raises."""
+        if self._inline_replay is not None:
+            return self._inline_replay
+        for source, render in (
+            ("server", self._server_render),
+            ("client tokenizer", self._client_render),
+        ):
+            try:
+                inline = self._replay_form(held, render)
+            except Exception as error:  # noqa: BLE001 - no /tokenize, no template
+                eval_logger.warning(
+                    "gen_prefix after the reasoning: could not render with the "
+                    f"{source}'s template ({error!r})."
+                )
+                continue
+            if inline is None:
+                raise RuntimeError(
+                    f"The {source}'s chat template keeps an assistant message's "
+                    "reasoning neither as `reasoning` nor in its text, so a "
+                    "gen_prefix after the reasoning would be answered without it. "
+                    "Use --api-endpoint completions for these tasks."
+                )
+            self._inline_replay = inline
+            return inline
+        eval_logger.warning(
+            "gen_prefix after the reasoning: not checked; sending the reasoning as "
+            "`reasoning`."
+        )
+        self._inline_replay = False
+        return False
+
+    def _replay_form(self, held: PrefixedChat, render) -> bool | None:
+        """Whether ``render`` keeps a probe reasoning sent as a field (False), only
+        in the message's text (True), or neither way (None)."""
+        start, close = held.markers
         probe = "lm_eval_reasoning_probe"
-        close = self.think_end_token
-        messages = json.loads(held.after_think(f"{probe}{close}").prompt)
+        # without an open token the text would not read as reasoning
+        for inline in (False, True) if start else (False,):
+            held.inline = inline
+            messages = json.loads(held.after_think(f"{start}{probe}{close}").prompt)
+            rendered = render(messages, continue_final=True)
+            # templates may trim a message's content (GLM drops its last newline)
+            content = messages[-1]["content"].strip()
+            if inline:
+                # right after the generation prompt, as completions would send it
+                head = render(messages[:-1], continue_final=False)
+                if rendered.startswith(head + content):
+                    return True
+            else:
+                after = rendered.partition(probe)[2]
+                if content in after and close in after[: after.rfind(content)]:
+                    return False
+        return None
+
+    def _server_render(self, messages: list[dict], continue_final: bool) -> str:
         body = {
             "model": self.model,
             "messages": messages,
-            "add_generation_prompt": False,
-            "continue_final_message": True,
+            "add_generation_prompt": not continue_final,
+            "continue_final_message": continue_final,
         }
         if self.chat_template_args:
             body["chat_template_kwargs"] = dict(self.chat_template_args)
         root = (self.base_url or "").partition("/v1/")[0]
-        try:
-            tokens = self._post(body, url=f"{root}/tokenize")["tokens"]
-            rendered = self._post(
-                {"model": self.model, "tokens": tokens}, url=f"{root}/detokenize"
-            )["prompt"]
-        except (OSError, KeyError, ValueError) as error:
-            eval_logger.warning(
-                "gen_prefix after the reasoning: could not ask the server how it "
-                f"renders an assistant message with reasoning ({error!r}); not checked."
-            )
-            return
-        # templates may trim a message's content (GLM drops a prefix's last newline)
-        prefix = messages[-1]["content"].strip()
-        after = rendered.partition(probe)[2]
-        between = after[: after.rfind(prefix)] if prefix in after else ""
-        if probe not in rendered or close not in between:
-            raise RuntimeError(
-                "The server's chat template does not render an assistant message's "
-                f"`reasoning` before its prefix (rendered: ...{rendered[-200:]!r}), "
-                "so a gen_prefix after the reasoning would be answered without it. "
-                "Use --api-endpoint completions for these tasks."
-            )
+        tokens = self._post(body, url=f"{root}/tokenize")["tokens"]
+        return self._post(
+            {"model": self.model, "tokens": tokens}, url=f"{root}/detokenize"
+        )["prompt"]
+
+    def _client_render(self, messages: list[dict], continue_final: bool) -> str:
+        if self.tokenizer_backend != "huggingface" or not getattr(
+            self.tokenizer, "chat_template", None
+        ):
+            raise ValueError("no client chat template")
+        # vLLM hands a message's reasoning to the template under both names
+        messages = [
+            {**m, "reasoning_content": m["reasoning"]} if m.get("reasoning") else m
+            for m in messages
+        ]
+        return self.tokenizer.apply_chat_template(
+            messages,
+            tokenize=False,
+            add_generation_prompt=not continue_final,
+            continue_final_message=continue_final,
+            **(self.chat_template_args or {}),
+        )
 
     def _after_reasoning(self, text: str, until) -> str:
         closed = self.think_end_token in text
