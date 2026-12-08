@@ -59,8 +59,13 @@ When initializing a `TemplateAPI` instance or a subclass, you can provide severa
   - Unset by default (no rate limit).
 
 - `timeout` (int, optional):
-  - Timeout for API requests in seconds.
-  - Default is 30.
+  - Timeout for API requests in seconds. With `stream`, it bounds the silence between two pieces of the response, not the whole request.
+  - Default is 300.
+
+- `stream` (bool, optional):
+  - Receive generations as a stream (OpenAI-style APIs). Use it when generations are long and a proxy between you and the model drops silent connections, e.g. `--model_args ...,stream=True`. Results are the same as without it.
+  - Loglikelihood requests are not streamed. A stream that ends early is retried like any failed request.
+  - Default is `False`.
 
 - `tokenized_requests` (bool):
   - Determines whether the input is pre-tokenized. Defaults to `True`.
