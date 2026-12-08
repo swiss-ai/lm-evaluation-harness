@@ -1,0 +1,3 @@
+include: _minif2f_lean4_base.yaml
+task: minif2f_lean4_valid
+test_split: valid

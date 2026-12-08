@@ -5,9 +5,17 @@ from functools import cached_property
 from operator import itemgetter
 from typing import Any
 
+import requests
+from tenacity import retry, retry_if_exception, stop_after_attempt, wait_exponential
+
 from lm_eval.api.registry import register_model
-from lm_eval.models.api_models import JsonChatStr, TemplateAPI
-from lm_eval.models.utils import handle_stop_sequences
+from lm_eval.models.api_models import (
+    Generation,
+    JsonChatStr,
+    PrefixedChat,
+    TemplateAPI,
+)
+from lm_eval.models.utils import cap_stop_sequences, handle_stop_sequences
 
 
 eval_logger = logging.getLogger(__name__)
@@ -15,6 +23,14 @@ eval_logger = logging.getLogger(__name__)
 # Separates a chat response's text from its structured tool calls (JSON) in the
 # string generate_until returns; tasks that send "tools" split on it.
 TOOL_CALLS_MARKER = "<|lm_eval_tool_calls|>"
+
+
+def _is_transient(error: BaseException) -> bool:
+    """Whether a request that failed this way may succeed when sent again."""
+    if isinstance(error, (requests.ConnectionError, requests.Timeout)):
+        return True
+    status = getattr(getattr(error, "response", None), "status_code", None)
+    return status in (429, 500, 502, 503, 504)
 
 
 @register_model("local-completions")
@@ -26,8 +42,13 @@ class LocalCompletionsAPI(TemplateAPI):
         verify_certificate=True,
         ca_cert_path=None,
         auth_token=None,
+        max_stop_sequences=4,
         **kwargs,
     ):
+        # Stop strings per request the server accepts (OpenAI's and vLLM's
+        # default: 4); a longer list is trimmed (cap_stop_sequences). 0 sends
+        # the task's list as it is.
+        self.max_stop_sequences = int(max_stop_sequences or 0)
         # Auto-detect tokenizer backend
         if tokenizer_backend == "auto":
             if base_url:
@@ -88,15 +109,31 @@ class LocalCompletionsAPI(TemplateAPI):
         # explicit template override.
         #
         # Extra kwargs come from tasks that render tool schemas into the prompt
-        # (e.g. bfcl_v3_apertus passes tools=[...]).
+        # (e.g. a task passing tools=[...]).
         if self.tokenizer_backend == "huggingface":
-            return self.tokenizer.apply_chat_template(
+            full = self.tokenizer.apply_chat_template(
                 chat_history,
                 tokenize=False,
                 add_generation_prompt=add_generation_prompt,
                 continue_final_message=not add_generation_prompt,
                 **self.chat_template_args,
                 **kwargs,
+            )
+            if add_generation_prompt:
+                return full
+            return self._prefixed_prompt(
+                chat_history,
+                lambda history, add_generation_prompt: (
+                    self.tokenizer.apply_chat_template(
+                        history,
+                        tokenize=False,
+                        add_generation_prompt=add_generation_prompt,
+                        continue_final_message=not add_generation_prompt,
+                        **self.chat_template_args,
+                        **kwargs,
+                    )
+                ),
+                full,
             )
         return super().apply_chat_template(
             chat_history, add_generation_prompt, **kwargs
@@ -118,7 +155,11 @@ class LocalCompletionsAPI(TemplateAPI):
             else:
                 max_tokens = gen_kwargs.pop("max_gen_toks", self._max_gen_toks)
             temperature = gen_kwargs.pop("temperature", 0)
-            stop = handle_stop_sequences(gen_kwargs.pop("until", None), eos)
+            stop = cap_stop_sequences(
+                handle_stop_sequences(gen_kwargs.pop("until", None), eos),
+                self.max_stop_sequences,
+                eos,
+            )
             return {
                 "prompt": messages,
                 "model": self.model,
@@ -128,6 +169,7 @@ class LocalCompletionsAPI(TemplateAPI):
                 "seed": seed,
                 # reasoning markers made of special tokens (see TemplateAPI)
                 **({"skip_special_tokens": False} if self.keep_special_tokens else {}),
+                **({"add_special_tokens": False} if self.bos_by_client else {}),
                 **gen_kwargs,
             }
         else:
@@ -139,6 +181,7 @@ class LocalCompletionsAPI(TemplateAPI):
                 "logprobs": 1,
                 "seed": seed,
                 "echo": True,
+                **({"add_special_tokens": False} if self.bos_by_client else {}),
             }
 
     @staticmethod
@@ -199,6 +242,14 @@ class LocalCompletionsAPI(TemplateAPI):
         return os.environ.get("OPENAI_API_KEY", "")
 
 
+# The choice key of a response made up for a prompt that was not sent.
+_UNSENT = "lm_eval_unsent"
+
+
+def _unsent_response() -> dict:
+    return {"choices": [{"index": 0, "message": {"content": ""}, _UNSENT: True}]}
+
+
 @register_model("local-chat-completions")
 class LocalChatCompletion(LocalCompletionsAPI):
     """
@@ -216,6 +267,15 @@ class LocalChatCompletion(LocalCompletionsAPI):
         verify_certificate=True,
         ca_cert_path=None,
         auth_token=None,
+        # With a reasoning close known: what a reasoning that never closed answers,
+        # "keep" (its text, as on completions) or "empty".
+        unfinished_reasoning: str = "keep",
+        # Send an answer's reasoning back (`reasoning`, vLLM's field) when the answer returns
+        # in the history of a multi-turn task; the server's renderer must take it.
+        replay_reasoning: bool = False,
+        # With clamp_gen_toks: a prompt that leaves no room in the context isn't sent;
+        # it answers empty, flagged generation_prompt_too_long.
+        skip_overlong_prompts: bool = False,
         **kwargs,
     ):
         super().__init__(
@@ -227,6 +287,21 @@ class LocalChatCompletion(LocalCompletionsAPI):
             auth_token=auth_token,
             **kwargs,
         )
+        if unfinished_reasoning not in ("keep", "empty"):
+            raise ValueError(
+                f"unfinished_reasoning must be 'keep' or 'empty', got {unfinished_reasoning!r}"
+            )
+        self.unfinished_reasoning = unfinished_reasoning
+        self.replay_reasoning = bool(replay_reasoning)
+        self.skip_overlong_prompts = bool(skip_overlong_prompts)
+        self._inline_replay: bool | None = None  # see _replays_inline
+        if (self.unfinished_reasoning == "empty" or self.replay_reasoning) and not (
+            self.think_start_token and self.think_end_token
+        ):
+            raise ValueError(
+                "unfinished_reasoning=empty and replay_reasoning need think_start_token "
+                "and think_end_token: they tell the server's reasoning from its answer."
+            )
         if self._batch_size > 1:
             eval_logger.warning(
                 "Chat completions does not support batching. Defaulting to batch size 1."
@@ -252,7 +327,217 @@ class LocalChatCompletion(LocalCompletionsAPI):
                 "client-side; the chat-completions server renders it, so they "
                 f"can't be applied: {sorted(kwargs)}"
             )
-        return JsonChatStr(json.dumps(chat_history, ensure_ascii=False))
+        # An earlier answer that still carries its reasoning (see _after_reasoning).
+        chat_history = [
+            {**message, "reasoning": reasoning}
+            if (reasoning := getattr(message.get("content"), "reasoning", None))
+            else message
+            for message in chat_history
+        ]
+        full = json.dumps(chat_history, ensure_ascii=False)
+        if not self._holds_prefix(chat_history):
+            return JsonChatStr(full)
+        # The prefix belongs after the reasoning: generate_until sends the history
+        # without it first, then the reasoning and the prefix (see PrefixedChat).
+        return PrefixedChat(
+            full,
+            json.dumps(chat_history[:-1], ensure_ascii=False),
+            (self.think_start_token or "", self.think_end_token),
+        )
+
+    def _holds_prefix(self, chat_history: list[dict]) -> bool:
+        """Whether the history ends in a task gen_prefix to move after the reasoning."""
+        return bool(
+            self.after_think_prefix
+            and self.think_end_token
+            and chat_history
+            and chat_history[-1].get("role") == "assistant"
+            and isinstance(chat_history[-1].get("content"), str)
+            and chat_history[-1]["content"]
+        )
+
+    def _continuation_text(self, text: str) -> str:
+        # Sent after the close, the continuation has no close of its own: the server's
+        # parser files it under `reasoning` (_message_text wraps it in the think
+        # tokens). Either field, it is the answer; a reasoning that did close is not.
+        if self.think_end_token in text:
+            return text.split(self.think_end_token, 1)[1]
+        return text.removeprefix(self.think_start_token or "")
+
+    def _continue_after_think(self, texts, prefixed, gen_kwargs_list):
+        held = next(
+            (
+                p
+                for text, p in zip(texts, prefixed, strict=True)
+                if p is not None and self.think_end_token in str(text)
+            ),
+            None,
+        )
+        if held is not None:
+            inline = self._replays_inline(held)
+            for request in prefixed:
+                if request is not None:
+                    request.inline = inline
+        return super()._continue_after_think(texts, prefixed, gen_kwargs_list)
+
+    def _replays_inline(self, held: PrefixedChat) -> bool:
+        """Once per run, how the second request hands the reasoning back: False, in
+        the message's ``reasoning`` field; True, written into its text between the
+        think tokens, for a template that drops the field (Apertus 1.5). The server
+        is asked how it renders both (/tokenize, as vLLM serves it), else the client
+        tokenizer's template is. A template that keeps the reasoning neither way
+        would have the model answer without it, silently: that raises. So does a
+        server that keeps failing: that says nothing about its template."""
+        if self._inline_replay is not None:
+            return self._inline_replay
+        for source, render in (
+            ("server", self._server_render),
+            ("client tokenizer", self._client_render),
+        ):
+            try:
+                inline = self._replay_form(held, render)
+            except Exception as error:  # no /tokenize, no template
+                if _is_transient(error):
+                    raise
+                eval_logger.warning(
+                    "gen_prefix after the reasoning: could not render with the "
+                    f"{source}'s template ({error!r})."
+                )
+                continue
+            if inline is None:
+                raise RuntimeError(
+                    f"The {source}'s chat template keeps an assistant message's "
+                    "reasoning neither as `reasoning` nor in its text, so a "
+                    "gen_prefix after the reasoning would be answered without it. "
+                    "Use --api-endpoint completions for these tasks."
+                )
+            self._inline_replay = inline
+            return inline
+        eval_logger.warning(
+            "gen_prefix after the reasoning: not checked; sending the reasoning as "
+            "`reasoning`."
+        )
+        self._inline_replay = False
+        return False
+
+    def _replay_form(self, held: PrefixedChat, render) -> bool | None:
+        """Whether ``render`` keeps a probe reasoning sent as a field (False), only
+        in the message's text (True), or neither way (None)."""
+        start, close = held.markers
+        probe = "lm_eval_reasoning_probe"
+        # without an open token the text would not read as reasoning
+        for inline in (False, True) if start else (False,):
+            held.inline = inline
+            messages = json.loads(held.after_think(f"{start}{probe}{close}").prompt)
+            try:
+                rendered = render(messages, continue_final=True)
+            except Exception as error:
+                # a server refuses with 400; the client template just raises
+                status = getattr(getattr(error, "response", None), "status_code", None)
+                if not inline or _is_transient(error) or status not in (None, 400):
+                    raise
+                # the field form rendered, so it is this text that is refused: a
+                # template that cuts it leaves nothing to continue
+                eval_logger.warning(
+                    "gen_prefix after the reasoning: the template cannot continue "
+                    f"a text with the reasoning in it ({error!r})."
+                )
+                return None
+            # templates may trim a message's content (GLM drops its last newline)
+            content = messages[-1]["content"].strip()
+            if inline:
+                # right after the generation prompt, as completions would send it
+                head = render(messages[:-1], continue_final=False)
+                if rendered.startswith(head + content):
+                    return True
+            else:
+                after = rendered.partition(probe)[2]
+                between = after[: after.rfind(content)] if content in after else ""
+                # With replay_reasoning the think tokens only wrap the server's field,
+                # and its renderer closes the reasoning in tokens of its own (the
+                # Apertus 2 format); without it they are what the template writes.
+                if close in between or (self.replay_reasoning and between.strip()):
+                    return False
+        return None
+
+    def _server_render(self, messages: list[dict], continue_final: bool) -> str:
+        body = {
+            "model": self.model,
+            "messages": messages,
+            "add_generation_prompt": not continue_final,
+            "continue_final_message": continue_final,
+        }
+        if self.chat_template_args:
+            body["chat_template_kwargs"] = dict(self.chat_template_args)
+        root = (self.base_url or "").partition("/v1/")[0]
+        post = retry(
+            retry=retry_if_exception(_is_transient),
+            stop=stop_after_attempt(self.max_retries),
+            wait=wait_exponential(multiplier=0.5, min=1, max=10),
+            reraise=True,
+        )(self._post)
+        tokens = post(body, url=f"{root}/tokenize")["tokens"]
+        return post({"model": self.model, "tokens": tokens}, url=f"{root}/detokenize")[
+            "prompt"
+        ]
+
+    def _client_render(self, messages: list[dict], continue_final: bool) -> str:
+        if self.tokenizer_backend != "huggingface" or not getattr(
+            self.tokenizer, "chat_template", None
+        ):
+            raise ValueError("no client chat template")
+        # vLLM hands a message's reasoning to the template under both names
+        messages = [
+            {**m, "reasoning_content": m["reasoning"]} if m.get("reasoning") else m
+            for m in messages
+        ]
+        return self.tokenizer.apply_chat_template(
+            messages,
+            tokenize=False,
+            add_generation_prompt=not continue_final,
+            continue_final_message=continue_final,
+            **(self.chat_template_args or {}),
+        )
+
+    def _after_reasoning(self, text: str, until) -> str:
+        closed = self.think_end_token in text
+        if (
+            not closed
+            and self.unfinished_reasoning == "empty"
+            and text.startswith(self.think_start_token)
+        ):
+            return ""
+        answer = super()._after_reasoning(text, until)
+        if not (closed and self.replay_reasoning):
+            return answer
+        # A task puts the returned string into its history as it is.
+        replayable = Generation(answer)
+        replayable.reasoning = text.rsplit(self.think_end_token, 1)[0].removeprefix(
+            self.think_start_token
+        )
+        return replayable
+
+    @property
+    def _flags_overlong_prompts(self) -> bool:
+        return self.skip_overlong_prompts and self.clamp_gen_toks
+
+    def _is_overlong(self, payload: dict) -> bool:
+        if not (self._flags_overlong_prompts and "messages" in payload):
+            return False
+        used = self._prompt_token_count(payload["messages"], payload.get("tools"))
+        if used is None:
+            return False
+        return used + self._CLAMP_SLACK_TOKENS >= self._context_limit
+
+    def _send(self, payload: dict) -> dict:
+        if self._is_overlong(payload):
+            return _unsent_response()
+        return super()._send(payload)
+
+    async def _asend(self, session, payload: dict) -> dict:
+        if self._is_overlong(payload):
+            return _unsent_response()
+        return await super()._asend(session, payload)
 
     def _create_payload(
         self,
@@ -279,6 +564,7 @@ class LocalChatCompletion(LocalCompletionsAPI):
         stop = handle_stop_sequences(gen_kwargs.pop("until", None), eos)
         if not isinstance(stop, (list, tuple)):
             stop = [stop]
+        stop = cap_stop_sequences(list(stop), self.max_stop_sequences, eos)
         # Tasks pass tools as a JSON string: gen_kwargs are grouped by value, and a
         # list of dicts isn't hashable (requests with different tools would merge).
         tools = gen_kwargs.pop("tools", None)
@@ -289,8 +575,11 @@ class LocalChatCompletion(LocalCompletionsAPI):
             "model": self.model,
             "max_tokens": max_tokens,
             "temperature": temperature,
-            "stop": stop[:4],
+            "stop": stop,
             "seed": seed,
+            # reasoning markers made of special tokens (see TemplateAPI): without
+            # a server-side reasoning parser they come back in the content
+            **({"skip_special_tokens": False} if self.keep_special_tokens else {}),
             **gen_kwargs,
         }
         if tools:
@@ -313,7 +602,13 @@ class LocalChatCompletion(LocalCompletionsAPI):
             try:
                 tmp = [None] * len(out["choices"])
                 for choices in out["choices"]:
-                    tmp[choices["index"]] = self._message_text(choices["message"])
+                    text = self._message_text(choices["message"])
+                    if text is not None and self._flags_overlong_prompts:
+                        text = Generation(text)
+                        text.generation_info = {
+                            "generation_prompt_too_long": int(_UNSENT in choices)
+                        }
+                    tmp[choices["index"]] = text
             except (IndexError, KeyError, TypeError) as e:
                 # account for cases that generation is blocked by content filter,
                 # which is common for Azure OpenAI Service,
@@ -334,7 +629,7 @@ class LocalChatCompletion(LocalCompletionsAPI):
         reasoning = message.get("reasoning") or message.get("reasoning_content")
         if reasoning and self.think_end_token:
             text = (
-                f"{self.think_start_token or ''}{reasoning}{self.think_end_token}{text}"
+                f"{self.think_start_token or ''}{reasoning}{self.think_end_token}{text or ''}"
                 if text or message.get("tool_calls")
                 else f"{self.think_start_token or ''}{reasoning}"
             )

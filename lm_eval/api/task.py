@@ -117,6 +117,10 @@ def _resolve_private_saved_dataset_path(
     return None
 
 
+# Seed of the random subset that --limit selects.
+LIMIT_SEED = 42
+
+
 class Task(abc.ABC):
     """A task represents an entire benchmark including its dataset, problems,
     answers, and evaluation methods. See BoolQ for a simple example implementation
@@ -324,7 +328,7 @@ class Task(abc.ABC):
     # The evaluator's ``run_multi_turn_rollout`` driver consults these five
     # hooks. They are the general (state-machine) contract: the task owns
     # episode state and returns the next fully-rendered prompt, so agentic
-    # tasks (e.g. BFCL's tool-execution loop) that issue several model calls
+    # tasks (e.g. a tool-execution loop) that issue several model calls
     # per user turn are expressible. ``ConfigurableTask`` provides convenience
     # implementations of all five that delegate to the simpler scripted hooks
     # (``build_initial_messages`` / ``next_user_turn`` / ``should_stop``), so
@@ -376,6 +380,14 @@ class Task(abc.ABC):
         # used with caching
         og_limit = limit
 
+        if limit is not None and cache_requests:
+            # The cache holds every doc and is sliced to the first `limit`; a random subset
+            # would not match it.
+            eval_logger.warning(
+                "--limit selects a random subset: not using the request cache."
+            )
+            cache_requests = False
+
         cache_key = f"requests-{self._config.task}-{self.config.num_fewshot}shot-rank{rank}-world_size{world_size}"
         if cache_rank is not None and cache_rank != rank:
             cache_key += f"-process{cache_rank}"
@@ -387,6 +399,7 @@ class Task(abc.ABC):
             else ""
         )
         cache_key += f"-tokenizer{tokenizer_name}"
+        cache_key += f"-repeats{self.config.repeats}"
 
         cached_instances = load_from_cache(file_name=cache_key, cache=cache_requests)
 
@@ -698,8 +711,22 @@ class Task(abc.ABC):
             )
         else:
             limit = int(limit) if limit else None
+            docs = self.eval_docs
+            n = len(docs)
+            if limit is not None and limit < n:
+                # A random subset, not the first `limit` docs (datasets are often sorted by
+                # subject or difficulty). Seeded, so every run and every rank picks the same
+                # docs; doc ids stay the indices in the full dataset, in dataset order.
+                picked = sorted(random.Random(LIMIT_SEED).sample(range(n), limit))
+                eval_logger.info(
+                    f"{self.config.task}: --limit {limit} of {n} docs: random subset, seed {LIMIT_SEED}"
+                )
+                raw_iterator = ((i, docs[i]) for i in picked)
+                limit = None
+            else:
+                raw_iterator = enumerate(docs)
             doc_iterator = utils.create_iterator(
-                enumerate(self.eval_docs),
+                raw_iterator,
                 rank=int(rank),
                 limit=limit,
                 world_size=int(world_size),
@@ -733,7 +760,11 @@ class ConfigurableTask(Task):
 
         # Use new configurations if there was no preconfiguration
         if self.config is None:
-            self._config = TaskConfig(**config)
+            self._config = (
+                deepcopy(config)
+                if isinstance(config, TaskConfig)
+                else TaskConfig(**config)
+            )
         # Overwrite configs
         else:
             if config is not None:
@@ -1502,7 +1533,7 @@ class ConfigurableTask(Task):
     # scripted episode through these methods, so the evaluator's
     # ``run_multi_turn_rollout`` driver only ever sees the core contract.
     # Agentic tasks that issue several model calls per user turn (e.g.
-    # BFCL) override the core hooks directly and ignore these three.
+    # tool-execution loops) override the core hooks directly and ignore these three.
 
     def build_initial_messages(self, doc: dict) -> list[Message]:
         """Return the conversation prefix BEFORE any model generation.
@@ -1561,7 +1592,7 @@ class ConfigurableTask(Task):
     # =========================================================================
     # Concrete implementations of the five core hooks (declared abstract on
     # ``Task``) that drive a scripted episode via the three convenience hooks
-    # above. A task that overrides the core hooks (e.g. BFCL) bypasses these.
+    # above. A task that overrides the core hooks (e.g. a tool loop) bypasses these.
 
     def init_multiturn_state(
         self,
