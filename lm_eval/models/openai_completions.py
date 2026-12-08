@@ -200,7 +200,9 @@ class LocalCompletionsAPI(TemplateAPI):
         inputs = iter(tokens) if tokens else None
         for out in outputs:
             for choice, ctxlen in zip(
-                sorted(out["choices"], key=itemgetter("index")), ctxlens
+                sorted(out["choices"], key=itemgetter("index")),
+                ctxlens,
+                strict=False,
             ):
                 assert ctxlen > 0, "Context length must be greater than 0"
                 start = ctxlen
@@ -218,7 +220,7 @@ class LocalCompletionsAPI(TemplateAPI):
                 tokens_logprobs = choice["logprobs"]["token_logprobs"][start:-1]
                 top_logprobs = choice["logprobs"]["top_logprobs"][start:-1]
                 is_greedy = True
-                for tok, top in zip(tokens_logprobs, top_logprobs):
+                for tok, top in zip(tokens_logprobs, top_logprobs, strict=False):
                     if tok != max(top.values()):
                         is_greedy = False
                         break
@@ -788,11 +790,11 @@ class AzureOpenaiChatCompletionsLM(OpenAIChatCompletion):
         super().__init__()
         try:
             import openai
-        except ModuleNotFoundError as e:
+        except ModuleNotFoundError as exc:
             raise ModuleNotFoundError(
                 "attempted to use 'openai' LM type, but package `openai` or `tiktoken` are not installed. \
     please install these via `pip install lm-eval[openai]` or `pip install -e .[openai]`",
-            ) from e
+            ) from exc
         self.model = model
         self.base_url = f"{base_url}/openai/deployments/{model}/chat/completions?api-version={api_version}"
         self.truncate = truncate

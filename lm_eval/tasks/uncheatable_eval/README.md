@@ -1,53 +1,55 @@
-# UncheatableEval
+# Uncheatable Eval
 
-### Overview
+These tasks evaluate autoregressive language models on [Uncheatable Eval](https://github.com/Jellyfish042/uncheatable_eval). Each task measures rolling log-likelihood over recently-published documents across Wikipedia, GitHub, BBC News, arXiv, bioRxiv, and AO3.
 
-UncheatableEval measures a language model's compression rate (bits per byte)
-on freshly collected text -- recent arXiv/bioRxiv papers, GitHub code, BBC
-news, Wikipedia and AO3 -- so the evaluation data postdates the training
-cutoff of the models being tested and cannot have been memorized. There are
-no questions or answers: the model's log-likelihood of each document is
-scored with rolling loglikelihood, the same mechanism as `wikitext`.
+### Citation
 
-Homepage: https://github.com/Jellyfish042/UncheatableEval
-
-### Dataset
-
-`Jellyfish042/UncheatableEval-2026-07` (pinned, 7,500 documents, 500 per
-category). Newer monthly snapshots are published as
-`Jellyfish042/UncheatableEval-<YYYY>-<MM>`; to evaluate a different
-snapshot, change `dataset_path` in `_template_yaml`. Scores are only
-comparable between models evaluated on the same snapshot.
+```text
+@software{uncheatable_eval,
+  author       = {Jellyfish042},
+  title        = {Uncheatable Eval},
+  month        = may,
+  year         = 2024,
+  publisher    = {Zenodo},
+  version      = {0.1},
+  doi          = {10.5281/zenodo.11284692},
+  url          = {https://zenodo.org/record/11284692}
+}
+```
 
 ### Groups and Tasks
 
 #### Groups
 
-* `uncheatable_eval`: all 15 categories below; metrics are size-weighted
-  means of the per-category values.
+* `uncheatable_eval`: aggregates every category in the snapshot, weighted by size.
 
 #### Tasks
 
-`uncheatable_eval_<category>` for category in `arxiv_cs`, `arxiv_math`,
-`arxiv_physics`, `arxiv_other`, `biorxiv_all`, `bbc_news`,
-`wikipedia_english`, `wikipedia_nonenglish`, `ao3_english`,
-`ao3_nonenglish`, `github_cpp`, `github_javascript`, `github_markdown`,
-`github_python`, `github_other`.
+* `uncheatable_eval_wikipedia_english`
+* `uncheatable_eval_wikipedia_nonenglish`
+* `uncheatable_eval_github_python`
+* `uncheatable_eval_github_cpp`
+* `uncheatable_eval_github_javascript`
+* `uncheatable_eval_github_markdown`
+* `uncheatable_eval_github_other`
+* `uncheatable_eval_bbc_news`
+* `uncheatable_eval_arxiv_physics`
+* `uncheatable_eval_arxiv_math`
+* `uncheatable_eval_arxiv_cs`
+* `uncheatable_eval_arxiv_other`
+* `uncheatable_eval_biorxiv_all`
+* `uncheatable_eval_ao3_english`
+* `uncheatable_eval_ao3_nonenglish`
 
-### Metrics
+### Dataset
 
-* `bits_per_byte` (lower is better): the compression rate, the headline
-  number.
-* `byte_perplexity` (lower is better): `2 ** bits_per_byte`.
+Documents come from [`Jellyfish042/UncheatableEval-2026-07`](https://huggingface.co/datasets/Jellyfish042/UncheatableEval-2026-07),
+a single `test` split whose `category` column carries the domain. Each task selects one
+category and scores its `content` field, matching upstream's `evaluator.py`.
 
-`word_perplexity` is deliberately omitted: whitespace-delimited "words" are
-not meaningful for code or non-English text.
+New snapshots are published monthly to the
+[UncheatableEval collection](https://huggingface.co/collections/Jellyfish042/uncheatableeval).
+To evaluate against a fresher one, bump `dataset_path` in `_uncheatable_eval_base.yaml`.
+Numbers are only comparable across models evaluated on the *same* snapshot.
 
-Each document is scored on its `content` field (at most ~18k characters).
-Requires a backend that supports `loglikelihood_rolling` (e.g. `hf`, `vllm`).
-
-### Checklist
-
-* [x] Is the task an existing benchmark in the literature?
-  * [x] Have you referenced the original source that introduced the task?
-* [x] Tested: `lm_eval --tasks uncheatable_eval --model hf --model_args pretrained=sshleifer/tiny-gpt2 --limit 2`
+### Changelog

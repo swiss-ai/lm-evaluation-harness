@@ -338,7 +338,7 @@ def create_image_prompt(
         Any format Pillow understands (e.g. "PNG", "JPEG").
         Defaults to "PNG".
 
-    Returns
+    Returns:
     -------
     dict
     """
@@ -855,7 +855,7 @@ class TemplateAPI(TemplateLM):
         else:
             try:
                 encoding = self.tokenizer.encode(string)
-            except (TypeError, ValueError):
+            except Exception:  # noqa: BLE001 - custom tokenizers use different errors for batches
                 encoding = self.tokenizer.encode_batch(string)
             return encoding
 
@@ -1427,6 +1427,7 @@ class TemplateAPI(TemplateLM):
                         outputs=outputs, tokens=inputs, ctxlens=ctxlens
                     ),
                     cache_keys,
+                    strict=False,
                 ):
                     if answer_ is not None:
                         res.append(answer_)
@@ -1649,7 +1650,7 @@ class TemplateAPI(TemplateLM):
                 f"Using max_images {self.max_images}. Set in the model args."
             )
             requests, all_gen_kwargs, auxiliary_args = zip(
-                *(req.args for req in requests)
+                *(req.args for req in requests), strict=False
             )
             requests = tuple(
                 JsonChatStr(
@@ -1659,7 +1660,7 @@ class TemplateAPI(TemplateLM):
                         )
                     )
                 )
-                for x, y in zip(requests, auxiliary_args)
+                for x, y in zip(requests, auxiliary_args, strict=False)
             )
         else:
             requests, all_gen_kwargs = zip(*(req.args for req in requests))
@@ -1722,7 +1723,7 @@ class TemplateAPI(TemplateLM):
         if self._concurrent <= 1:
             pbar = tqdm(desc="Requesting API", total=len(requests))
             for chunk in chunked:
-                contexts, all_gen_kwargs, encodings_list = zip(*chunk)
+                contexts, all_gen_kwargs, encodings_list = zip(*chunk, strict=False)
                 if self.tokenized_requests:
                     max_gen_toks = all_gen_kwargs[0].get(
                         "max_gen_toks", self._max_gen_toks
@@ -1786,7 +1787,7 @@ class TemplateAPI(TemplateLM):
                     pbar.update(1)
         else:
             for chunk in chunked:
-                contexts, all_gen_kwargs, encodings_list = zip(*chunk)
+                contexts, all_gen_kwargs, encodings_list = zip(*chunk, strict=False)
                 if self.tokenized_requests:
                     max_gen_toks = all_gen_kwargs[0].get(
                         "max_gen_toks", self._max_gen_toks

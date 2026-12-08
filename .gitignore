@@ -1,11 +1,13 @@
-# macOS system files
+# OS system files
 .DS_Store
+Thumbs.db
+desktop.ini
 
 # Virtual environments
 .venv/
-venv/
-ENV/
-env/
+/venv/
+/ENV/
+/env/
 *.env
 
 # Python bytecode and build artifacts
@@ -13,12 +15,18 @@ __pycache__/
 *.py[cod]
 *.so
 *.egg-info/
-build/
-dist/
+.eggs/
+*.egg
+/build/
+/dist/
 
 # IDE & editor settings
 .vscode/
 .idea/
+.zed/
+*.swp
+*.swo
+*~
 
 # Jupyter
 .ipynb_checkpoints/
@@ -40,11 +48,11 @@ ipython_config.py
 
 # Caching
 lm_eval/caching/.cache
-lm_cache/
+/lm_cache/
 
 # Logging
 *.log
-logs/
+/logs/
 
 # wandb experiment tracking
 wandb/
@@ -59,3 +67,23 @@ uv.lock
 
 # IFBench downloads nltk resources into the task dir at import time
 lm_eval/tasks/ifbench/.nltk_data/
+# Tooling caches
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.tox/
+.nox/
+
+# Test coverage
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+.hypothesis/
+
+# Merge/patch artifacts
+*.orig
+*.rej
+
+# Agent tooling
+.claude/settings.local.json
