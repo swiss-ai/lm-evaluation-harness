@@ -20,7 +20,12 @@ which scores turn 1 only.
     prompt-level loose and instruction-level loose accuracy, pooled over all
     conversations that have turn N.
   - `overall` is the mean of the three turn scores.
-- **Repeats:** all four metrics declare `native` repeat support, so with
+  - `turnN_overall_<language>` and `overall_<language>` are the same scores
+    over one language's conversations, as upstream's per-language
+    `turn_N_<language>_overall`. The languages are english, french, hindi,
+    portuguese, spanish, russian, italian and chinese. A language with no
+    conversations in the run (for example under `--limit`) reports NaN.
+- **Repeats:** all metrics declare `native` repeat support, so with
   `--repeats N` they report `<metric>_mean_repeats`.
 - **Sampling:** generation defaults follow upstream's vLLM script (temperature
   0.6, top_p 0.9, 1024 new tokens). Thinking runs override them.
@@ -29,6 +34,3 @@ which scores turn 1 only.
 2249 conversations, drawn with a fixed seed (`utils.process_docs_half`). Use it
 instead of `--limit`, which takes the first rows of a language-sorted dataset
 and so drops whole languages.
-
-Not included: per-language scores. Upstream also reports each turn per
-language.

@@ -9,6 +9,8 @@ have no turn 3) is not generated and not scored, as upstream skips it.
 Per turn, upstream's "overall" is the unweighted mean of four numbers pooled
 over the conversations that have that turn: prompt-level strict, instruction-
 level strict, prompt-level loose and instruction-level loose accuracy.
+Upstream also reports it per language: turnN_overall_<language> and
+overall_<language> are the same scores over that language's conversations.
 """
 
 from __future__ import annotations
@@ -24,6 +26,17 @@ from lm_eval.tasks.multi_if.utils import (
 
 
 TURNS = (1, 2, 3)
+# The dataset's languages, lowercased for the metric names.
+LANGUAGES = (
+    "english",
+    "french",
+    "hindi",
+    "portuguese",
+    "spanish",
+    "russian",
+    "italian",
+    "chinese",
+)
 
 
 def _missing(value) -> bool:
@@ -110,6 +123,15 @@ def process_results(doc, results):
             scores[n] = None
     out = {f"turn{n}_overall": scores[n] for n in TURNS}
     out["overall"] = [scores[n] for n in TURNS]
+    # Every doc emits every language's metrics, None outside its own language,
+    # so each metric has one item per doc, as the turn metrics do; the
+    # aggregations skip the Nones.
+    language = doc["language"].lower()
+    for lang in LANGUAGES:
+        own = lang == language
+        for n in TURNS:
+            out[f"turn{n}_overall_{lang}"] = scores[n] if own else None
+        out[f"overall_{lang}"] = [scores[n] if own else None for n in TURNS]
     return out
 
 
