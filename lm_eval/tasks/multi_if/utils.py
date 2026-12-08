@@ -1,9 +1,42 @@
 import dataclasses
 import json
+import logging
+import math
 
 from datasets import Dataset
 
 from lm_eval.tasks.multi_if import instructions_registry
+
+
+eval_logger = logging.getLogger(__name__)
+
+# The dataset's languages, lowercased for the per-language metric names.
+LANGUAGES = (
+    "english",
+    "french",
+    "hindi",
+    "portuguese",
+    "spanish",
+    "russian",
+    "italian",
+    "chinese",
+)
+_warned_languages = set()
+
+
+def doc_language(doc):
+    """The doc's language as in LANGUAGES. Warns once for any other language:
+    its conversations count in the pooled scores but in no per-language one."""
+    language = doc["language"].lower()
+    if language not in LANGUAGES and language not in _warned_languages:
+        _warned_languages.add(language)
+        eval_logger.warning(
+            "Multi-IF: language %r is not one of %s; its conversations are "
+            "left out of every per-language score.",
+            doc["language"],
+            ", ".join(LANGUAGES),
+        )
+    return language
 
 
 @dataclasses.dataclass
@@ -148,13 +181,14 @@ def process_results(doc, results):
         "inst_level_loose_acc": out_loose.follow_instruction_list,
     }
     # `overall` carries the 4 raw scores; agg_overall averages them after
-    # aggregation, as in the paper. `overall_<language>` is only emitted for
-    # this doc's language, so it aggregates over that language only.
-    return {
-        **scores,
-        "overall": scores,
-        f"overall_{doc['language'].lower()}": scores,
-    }
+    # aggregation, as in the paper. Every doc returns every language's
+    # `overall_<language>`, None outside its own language, so each metric has
+    # one item per doc (as repeat scoring requires); agg_overall skips Nones.
+    language = doc_language(doc)
+    out = {**scores, "overall": scores}
+    for lang in LANGUAGES:
+        out[f"overall_{lang}"] = scores if lang == language else None
+    return out
 
 
 def agg_inst_level_acc(items):
@@ -164,7 +198,11 @@ def agg_inst_level_acc(items):
 
 
 def agg_overall(items):
-    """Paper headline: mean of the 4 aggregated accuracies."""
+    """Paper headline: mean of the 4 aggregated accuracies. NaN if no doc has
+    the score (a language with no conversations in the run)."""
+    items = [x for x in items if x is not None]
+    if not items:
+        return math.nan
     return (
         sum(x["prompt_level_strict_acc"] for x in items) / len(items)
         + agg_inst_level_acc([x["inst_level_strict_acc"] for x in items])

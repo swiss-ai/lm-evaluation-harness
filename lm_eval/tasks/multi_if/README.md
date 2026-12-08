@@ -11,7 +11,8 @@
   languages, as the official scorer's `all_languages` does.
 - `overall_<language>`: the same score over one language's conversations
   (english, french, hindi, portuguese, spanish, russian, italian, chinese). A
-  language with no conversations in the run reports nothing.
+  language with no conversations in the run reports NaN. A conversation in any
+  other language logs a warning and counts only in the pooled scores.
 
 ### Scoring notes
 

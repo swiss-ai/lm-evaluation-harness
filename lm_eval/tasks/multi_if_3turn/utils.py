@@ -20,24 +20,15 @@ import json
 import math
 
 from lm_eval.tasks.multi_if.utils import (
+    LANGUAGES,
     InputExample,
+    doc_language,
     test_instruction_following_loose,
     test_instruction_following_strict,
 )
 
 
 TURNS = (1, 2, 3)
-# The dataset's languages, lowercased for the metric names.
-LANGUAGES = (
-    "english",
-    "french",
-    "hindi",
-    "portuguese",
-    "spanish",
-    "russian",
-    "italian",
-    "chinese",
-)
 
 
 # Per-turn metric name -> (score field, pooled over instructions).
@@ -139,7 +130,7 @@ def process_results(doc, results):
     # Every doc emits every language's metrics, None outside its own language,
     # so each metric has one item per doc, as the turn metrics do; the
     # aggregations skip the Nones.
-    language = doc["language"].lower()
+    language = doc_language(doc)
     for lang in LANGUAGES:
         own = lang == language
         for n in TURNS:

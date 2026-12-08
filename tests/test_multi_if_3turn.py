@@ -6,6 +6,8 @@ import pytest
 
 
 pytest.importorskip("langdetect")
+pytest.importorskip("immutabledict")
+pytest.importorskip("nltk")
 
 from lm_eval.tasks._yaml_loader import load_yaml
 from lm_eval.tasks.multi_if_3turn import utils
