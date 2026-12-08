@@ -320,3 +320,86 @@ def test_token_requests_after_the_reasoning_are_clamped_to_the_context(
     # after_think_max_gen_toks (4096) does not fit a context of 2048
     assert second
     assert all(0 < max_tokens < 2048 for max_tokens in second)
+
+
+@pytest.mark.parametrize("add_bos_token", [False, True])
+@pytest.mark.parametrize("adds_bos", [True, False])
+@pytest.mark.parametrize("bos_by_client", [False, True])
+@pytest.mark.parametrize("tokenized_requests", [False, True])
+def test_a_rolling_window_has_one_bos_and_scores_the_document(
+    tmp_path, tokenized_requests, bos_by_client, adds_bos, add_bos_token
+):
+    path = _tokenizer(tmp_path, "t", adds_bos=adds_bos, with_template=False)
+    model = _model(
+        path,
+        tokenized_requests=tokenized_requests,
+        bos_by_client=bos_by_client,
+        add_bos_token=add_bos_token,
+    )
+    sent = []
+
+    def reply(payload, url=None):
+        ids = _server_ids(path, payload)
+        sent.append(ids)
+        # echoed as a server does: no logprob for the first token, one generated
+        logprobs = [None] + [-1.0] * len(ids)
+        choice = {
+            "index": 0,
+            "logprobs": {
+                "token_logprobs": logprobs,
+                "top_logprobs": [None] + [{"x": -1.0}] * len(ids),
+            },
+        }
+        return {"choices": [choice]}
+
+    instance = Instance(
+        request_type="loglikelihood_rolling",
+        doc={},
+        arguments=("The capital of France",),
+        idx=0,
+    )
+    with patch.object(model, "_post", side_effect=reply):
+        scores = model.loglikelihood_rolling([instance])
+
+    # kept as before (test_rolling_unchanged_when_the_tokenizer_adds_bos_itself):
+    # here the document's own BOS follows the prefix one, and is scored
+    twice = adds_bos and add_bos_token and not bos_by_client
+    bos = model.tokenizer.bos_token_id
+    assert [(ids.count(bos), ids[0]) for ids in sent] == [(2 if twice else 1, bos)]
+    assert scores == [-5.0 if twice else -4.0]  # the four words, each once
+
+
+@pytest.mark.parametrize("num_concurrent", [1, 2])
+def test_a_token_request_that_fits_keeps_its_budget(tmp_path, num_concurrent):
+    path = _tokenizer(tmp_path, "t", adds_bos=True, with_template=True)
+    model = _model(
+        path,
+        tokenized_requests=True,
+        num_concurrent=num_concurrent,
+        clamp_gen_toks=True,
+        max_length=200,
+    )
+    # longer than the context: left-truncated to leave room for the answer
+    prompt = model.apply_chat_template([{"role": "user", "content": "hi " * 300}])
+    sent = []
+
+    def reply(payload):
+        sent.append(payload)
+        return {"choices": [{"index": 0, "text": "Paris", "finish_reason": "stop"}]}
+
+    async def areply(session, payload):
+        return reply(payload)
+
+    instance = Instance(
+        request_type="generate_until",
+        doc={},
+        arguments=(prompt, {"until": [], "max_gen_toks": 64}),
+        idx=0,
+    )
+    with (
+        patch.object(model, "_post", side_effect=reply),
+        patch.object(model, "_apost", side_effect=areply),
+    ):
+        model.generate_until([instance])
+
+    assert [payload["max_tokens"] for payload in sent] == [64]
