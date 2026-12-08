@@ -237,6 +237,14 @@ def test_long_blank_runs_are_cleaned_in_linear_time(clean, generation):
     assert time.perf_counter() - start < 1.0
 
 
+@pytest.mark.parametrize("char", ["!", "?"])
+def test_long_punctuation_runs_are_screened_in_linear_time(char):
+    # Quadratic matching takes several seconds on these.
+    start = time.perf_counter()
+    build_proof_strict(char * 40_000, "", "theorem t : True := by\n")
+    assert time.perf_counter() - start < 1.0
+
+
 class _FakeHTTPResponse:
     def __init__(self, payload: dict):
         self._body = json.dumps(payload).encode("utf-8")

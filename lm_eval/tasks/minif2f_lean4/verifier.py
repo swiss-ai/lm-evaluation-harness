@@ -238,10 +238,14 @@ def _strip_lean_comments(code: str) -> str:
                 i += 1
         else:
             literal = None
-            j = i - 1
-            while j >= 0 and code[j] in "!?":
-                j -= 1
-            after_ident = j >= 0 and (code[j].isalnum() or code[j] in "_'")
+            after_ident = False
+            # Only for the two characters that need it: walking back from every
+            # character takes quadratic time on a long run of ``!`` or ``?``.
+            if ch in "'r":
+                j = i - 1
+                while j >= 0 and code[j] in "!?":
+                    j -= 1
+                after_ident = j >= 0 and (code[j].isalnum() or code[j] in "_'")
             if ch == "'" and not after_ident:
                 literal = _CHAR_LITERAL_RE.match(code, i)
             elif ch == "r" and not after_ident:
