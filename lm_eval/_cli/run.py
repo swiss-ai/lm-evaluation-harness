@@ -163,6 +163,28 @@ class Run(SubCommand):
             ),
         )
 
+        eval_group.add_argument(
+            "--repeats",
+            type=int,
+            default=None,
+            metavar="<n>",
+            help="Attempts per document (see docs/repeated_sampling.md)",
+        )
+        eval_group.add_argument(
+            "--repeat_scoring",
+            type=json.loads,
+            default=None,
+            metavar="<json>",
+            help='Repeat scoring policy, e.g. \'{"enabled": true, "pass_at_k": {"exact_match": [4]}}\'',
+        )
+        eval_group.add_argument(
+            "--task_overrides",
+            type=json.loads,
+            default=None,
+            metavar="<json>",
+            help="Per-task repeats and repeat_scoring, keyed by leaf task name",
+        )
+
         # Data and Output
         data_group = self._parser.add_argument_group(
             "data and output (see also: --limit)"
@@ -362,7 +384,12 @@ class Run(SubCommand):
         cfg = EvaluatorConfig.from_cli(args)
 
         from lm_eval import simple_evaluate
-        from lm_eval.loggers import EvaluationTracker, TrackioLogger, WandbLogger
+        from lm_eval.loggers import (
+            EvaluationTracker,
+            TrackioLogger,
+            WandbLogger,
+            live_view,
+        )
         from lm_eval.utils import handle_non_serializable, make_table
 
         # Set up logging
@@ -374,6 +401,11 @@ class Run(SubCommand):
         # Set up evaluation tracker
         if cfg.output_path:
             cfg.hf_hub_log_args["output_path"] = cfg.output_path
+            # A live view of the run's first requests and its progress, beside the
+            # results (loggers/live_view.py); a path set by the caller wins.
+            live_view_path = live_view.default_path(cfg.output_path)
+            if live_view_path:
+                os.environ.setdefault(live_view.ENV, live_view_path)
 
         if os.environ.get("HF_TOKEN", None):
             cfg.hf_hub_log_args["token"] = os.environ.get("HF_TOKEN")
@@ -421,6 +453,9 @@ class Run(SubCommand):
             apply_chat_template=cfg.apply_chat_template,
             fewshot_as_multiturn=cfg.fewshot_as_multiturn,
             gen_kwargs=cfg.gen_kwargs,
+            repeats=cfg.repeats,
+            repeat_scoring=cfg.repeat_scoring,
+            task_overrides=cfg.task_overrides,
             task_manager=task_manager,
             verbosity=cfg.verbosity,
             predict_only=cfg.predict_only,
@@ -465,6 +500,8 @@ class Run(SubCommand):
                         trackio_logger.log_eval_samples(samples)
                 except Exception as e:  # noqa: BLE001
                     eval_logger.info("Logging to Trackio failed: %s", e)
+
+            live_view.finish()  # the last request count, if the throttle held it back
 
             # Save results
             evaluation_tracker.save_results_aggregated(

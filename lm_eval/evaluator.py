@@ -4,17 +4,18 @@ import inspect
 import itertools
 import json
 import logging
-import os
 import random
 import time
 from collections import defaultdict
 from copy import deepcopy
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 
 import lm_eval.api.model
 import lm_eval.api.registry
+from lm_eval import repeats as repeat_scoring_utils
 from lm_eval.api.instance import Instance
 from lm_eval.caching.cache import delete_cache
 from lm_eval.defaults import DEFAULT_OTHER_SEED, DEFAULT_RANDOM_SEED, LMEVAL_HASHMM
@@ -53,6 +54,26 @@ if TYPE_CHECKING:
     _NestedDict = dict[Group, dict[str, Task] | Group] | dict[str, Task]
 
 eval_logger = logging.getLogger(__name__)
+
+
+def _attempts(req):
+    """One request per repeat, each with its own repeat index and responses."""
+    return [
+        replace(req, repeat_index=index, resps=[], length_info=[])
+        for index in range(req.repeats)
+    ]
+
+
+def _request_group_key(instance) -> tuple[str, str, int]:
+    """Identify requests that a model adapter may batch together."""
+    gen_kwargs = instance.args[1] if instance.request_type == "generate_until" else {}
+    serialized_kwargs = json.dumps(
+        gen_kwargs,
+        sort_keys=True,
+        default=handle_non_serializable,
+        separators=(",", ":"),
+    )
+    return instance.request_type, serialized_kwargs, instance.repeats or 1
 
 
 def _init_multiturn_state(task, doc, ctx, gen_kwargs, multiturn_kwargs):
@@ -96,11 +117,12 @@ def run_multi_turn_rollout(
     for instance in requests:
         task = eval_tasks[instance.task_name]
         ctx, gen_kwargs = instance.arguments
-        for _ in range(instance.repeats):
+        for index in range(instance.repeats):
             episodes.append(
                 {
                     "task": task,
                     "instance": instance,
+                    "index": index,
                     "state": _init_multiturn_state(
                         task,
                         instance.doc,
@@ -138,6 +160,8 @@ def run_multi_turn_rollout(
                     episode["instance"].doc_id,
                     1,
                 ),
+                episode=episode["index"],
+                repeat_index=episode["index"],
             )
             active.append((episode, request))
             wave_requests.append(request)
@@ -221,7 +245,7 @@ def simple_evaluate(
     cache_requests: bool = False,
     rewrite_requests_cache: bool = False,
     delete_requests_cache: bool = False,
-    limit: int | float | None = None,
+    limit: float | None = None,
     samples: dict[str, list[int]] | None = None,
     bootstrap_iters: int = 100000,
     check_integrity: bool = False,
@@ -242,6 +266,9 @@ def simple_evaluate(
     confirm_run_unsafe_code: bool = False,
     log_length_metrics: bool = False,
     metadata: dict[str, Any] | None = None,
+    repeats: int | None = None,
+    repeat_scoring: dict | None = None,
+    task_overrides: dict | None = None,
 ) -> EvalResults | None:
     """Instantiate and evaluate a model on a list of tasks.
 
@@ -296,6 +323,11 @@ def simple_evaluate(
             multiturn conversation or a single user turn.
         gen_kwargs (dict | str | None): Arguments for model generation. Ignored
             for all tasks with loglikelihood output_type.
+        repeats (int | None): Attempts per document for generative tasks.
+        repeat_scoring (dict | None): Run-level repeat scoring policy
+            (``enabled``, ``mean``, ``pass_at_k``); see docs/repeated_sampling.md.
+        task_overrides (dict | None): Per-task ``repeats`` and ``repeat_scoring``,
+            keyed by leaf task name.
         task_manager (TaskManager | None): Task manager instance to use.
         verbosity (str | None): Verbosity level for logging.
         predict_only (bool): If True, only model outputs will be generated and
@@ -432,14 +464,46 @@ def simple_evaluate(
         eval_logger.info("Using pre-initialized model")
         lm = model
 
-    # Under TP launchers (torchrun) every rank reports lm.rank==0; fall back to
-    # LOCAL_RANK so each process gets its own cache db and only LOCAL_RANK==0
-    # performs final result aggregation / I/O.
-    cache_rank = lm.rank or int(os.environ.get("LOCAL_RANK", "0"))
+    is_main_process = lm.is_main_process
+    cache_rank = lm.cache_rank
+
     if use_cache is not None:
         eval_logger.info(
             f"Using cache at {use_cache + '_rank' + str(cache_rank) + '.db'}"
         )
+        cache_namespace = None
+        if isinstance(model, str):
+            answer_args = (
+                simple_parse_args_string(model_args)
+                if isinstance(model_args, str)
+                else dict(model_args or {})
+            )
+            # Request handling and credentials do not change answers, so a
+            # resumed run may retune them and keep its cached attempts.
+            for key in (
+                "num_concurrent",
+                "timeout",
+                "max_retries",
+                "requests_per_minute",
+                "auth_token",
+                "header",
+                "verify_certificate",
+                "ca_cert_path",
+            ):
+                answer_args.pop(key, None)
+            cache_namespace = hash_string(
+                json.dumps(
+                    {
+                        "model": model,
+                        "args": answer_args,
+                        "template": apply_chat_template,
+                        "fewshot_as_multiturn": fewshot_as_multiturn,
+                        "system": system_instruction,
+                    },
+                    sort_keys=True,
+                    default=handle_non_serializable,
+                )
+            )
         lm = lm_eval.api.model.CachingLM(
             lm,
             use_cache
@@ -448,6 +512,7 @@ def simple_evaluate(
             + "_rank"
             + str(cache_rank)
             + ".db",
+            cache_namespace=cache_namespace,
         )
 
     if task_manager is None:
@@ -462,6 +527,20 @@ def simple_evaluate(
 
     # Load tasks - returns {"tasks":.., "groups":..}
     loaded = task_manager.load(tasks)
+
+    repeat_scoring_utils.configure_repeats(
+        loaded["tasks"],
+        repeats,
+        repeat_scoring,
+        task_overrides,
+        loaded["groups"].values(),
+    )
+    if predict_only and any(
+        repeat_scoring_utils.enabled(task) for task in loaded["tasks"].values()
+    ):
+        raise ValueError(
+            "Repeat scoring grades every attempt; it cannot run with predict_only"
+        )
 
     # Log selected tasks with hierarchy
     _log_selected_tasks(loaded["tasks"], loaded["groups"], task_manager)
@@ -508,7 +587,7 @@ def simple_evaluate(
 
     # Rank 0 only — `simple_evaluate` runs on every rank under accelerate/DDP,
     # so guard to avoid one identical warning per process.
-    if getattr(lm, "rank", 0) == 0:
+    if is_main_process:
         _warn_if_system_prompt_authority_inactive(lm, loaded["tasks"])
 
     if check_integrity:
@@ -545,10 +624,7 @@ def simple_evaluate(
     if verbosity is not None:
         setup_logging(verbosity=verbosity)
 
-    # `lm.rank == 0` covers DP / single-process; `LOCAL_RANK == 0` covers TP
-    # (torchrun), where every rank reports rank==0 but only one process should
-    # build/return results so callers don't duplicate file writes.
-    if lm.rank == 0 and int(os.environ.get("LOCAL_RANK", "0")) == 0:
+    if is_main_process:
         if isinstance(model, str):
             model_name = model
         elif hasattr(model, "config") and hasattr(model.config, "_name_or_path"):
@@ -658,8 +734,8 @@ def evaluate(
         eval_logger.info(f"Evaluating examples for tasks {list(samples.keys())}")
     # tracks all Instances/requests a model must generate output on.
     requests = defaultdict(list)
-    # stores the amount to pad out reqs per req. type so that
-    # number of fwd passes per distributed rank is equal
+    # stores the amount to pad out reqs per req. type for ordinary distributed
+    # models. Adapters with cross-rank forward collectives are aligned below.
     padding_requests = defaultdict(int)
 
     # Initialize groups and tasks
@@ -669,6 +745,9 @@ def evaluate(
     else:
         task_dict = cast("TaskDict", task_dict)
         groups, eval_tasks = task_dict.get("groups", {}), task_dict.get("tasks", {})
+
+    repeat_scoring_utils.configure_repeats(eval_tasks)
+    repeat_scoring_utils.check_scope(eval_tasks, groups, lm)
 
     # Initialize accumulators for per-sample metrics and logged samples
     eval_results_acc: dict[str, ResultAcc] = {
@@ -704,6 +783,9 @@ def evaluate(
     # end validation check
 
     # Cache the limit arg.
+    requires_uniform_request_groups = getattr(
+        lm, "requires_uniform_request_groups", False
+    )
     limit_arg = limit
     limits = []
     for task_name, task in eval_tasks.items():
@@ -714,6 +796,7 @@ def evaluate(
             samples=samples.get(task_name, None) if samples is not None else samples,
             rank=lm.rank,
             world_size=lm.world_size,
+            cache_rank=lm.cache_rank,
             cache_requests=cache_requests,
             rewrite_requests_cache=rewrite_requests_cache,
             system_instruction=system_instruction,
@@ -731,12 +814,39 @@ def evaluate(
         )
         if write_out:
             print_writeout(task)
-        # aggregate Instances by LM method requested to get output.
-        for instance in task.instances:
-            reqtype = instance.request_type
-            requests[reqtype].append(instance)
+        if lm.world_size > 1 and requires_uniform_request_groups:
+            # EP ranks process different data shards but join the same model
+            # collectives. Align every task/generation group independently so
+            # regrouping inside generate_until cannot change the forward count.
+            local_groups = defaultdict(list)
+            for instance in task.instances:
+                local_groups[_request_group_key(instance)].append(instance)
 
-        if lm.world_size > 1:
+            gathered_groups = lm.all_gather_object(
+                {key: (len(group), group[-1]) for key, group in local_groups.items()}
+            )
+            group_keys = sorted(set(itertools.chain.from_iterable(gathered_groups)))
+            for group_key in group_keys:
+                local_group = local_groups[group_key]
+                group_size = max(
+                    groups.get(group_key, (0, None))[0] for groups in gathered_groups
+                )
+                # Here we use a real task instance to be able to create our paddings so they have the same rules (because we need each task to have things like the same amount of max gen toks)
+                padding_example = next(
+                    groups[group_key][1]
+                    for groups in gathered_groups
+                    if group_key in groups
+                )
+                requests[group_key[0]].extend(local_group)
+                requests[group_key[0]].extend(
+                    [padding_example] * (group_size - len(local_group))
+                )
+        else:
+            # Aggregate Instances by LM method requested to get output.
+            for instance in task.instances:
+                requests[instance.request_type].append(instance)
+
+        if lm.world_size > 1 and not requires_uniform_request_groups:
             import torch
 
             instances_rnk = torch.tensor(
@@ -755,12 +865,8 @@ def evaluate(
             padding_requests[reqtype] += numpad
 
     ### Run LM on inputs, get all outputs ###
-    # execute each type of request
-    # Iterative multi-turn rollout (output_type: multi_turn_generate): turn
-    # t+1's prompt contains turn t's response, so the task owns episode state
-    # and the driver issues regular `generate_until` calls one wave at a time.
-    # Pulled out of the standard dispatch loop below so the per-turn barrier
-    # is handled explicitly.
+    # Multi-turn requests need a barrier between each generated turn, so handle
+    # them outside the normal one-shot dispatch loop.
     multiturn_requests = requests.pop("multi_turn_generate", [])
     if multiturn_requests:
         eval_logger.info("Running multi_turn_generate requests")
@@ -774,23 +880,57 @@ def evaluate(
             else None,
         )
 
-    for reqtype, reqs in requests.items():
+    if lm.world_size > 1:
+        # Include reqtypes that only exist on other ranks so empty shards still enter.
+        gathered_reqtypes = lm.all_gather_object(
+            sorted(set(requests) | set(padding_requests))
+        )
+        all_reqtypes = sorted(set(itertools.chain.from_iterable(gathered_reqtypes)))
+        padding_examples = {}
+        for reqtype in all_reqtypes:
+            # Empty ranks need a real request shape for padding-only forward passes.
+            local_example = requests[reqtype][0] if len(requests[reqtype]) > 0 else None
+            gathered_examples = lm.all_gather_object(local_example)
+            padding_examples[reqtype] = next(
+                (example for example in gathered_examples if example is not None),
+                None,
+            )
+    else:
+        all_reqtypes = sorted(requests)
+        padding_examples = {}
+
+    # execute each type of request
+    for reqtype in all_reqtypes:
+        reqs = requests[reqtype]
         eval_logger.info(f"Running {reqtype} requests")
         # create `K` copies of each request `req` based off `K = req.repeats`
         cloned_reqs = []
+        originals = []
         for req in reqs:
-            cloned_reqs.extend([req] * req.repeats)
+            attempts = [req] if req.repeats == 1 else _attempts(req)
+            cloned_reqs.extend(attempts)
+            originals.extend([req] * len(attempts))
 
         if (lm.world_size > 1) and (padding_requests[reqtype] > 0):
+            padding_req = reqs[-1] if reqs else padding_examples[reqtype]
+            if padding_req is None:
+                raise ValueError(
+                    f"Could not find a padding request for distributed reqtype {reqtype}"
+                )
             for _ in range(padding_requests[reqtype]):
-                cloned_reqs.extend([req] * req.repeats)
+                attempts = _attempts(padding_req)
+                cloned_reqs.extend(attempts)
+                originals.extend([None] * len(attempts))
 
         # run requests through model
         resps = getattr(lm, reqtype)(cloned_reqs)
 
         # put responses from model into a list of length K for each request.
-        for x, req in zip(resps, cloned_reqs, strict=True):
-            req.resps.append(x)
+        for x, attempt, req in zip(resps, cloned_reqs, originals, strict=True):
+            if req is not None:
+                req.resps.append(x)
+                if attempt is not req:
+                    req.length_info.extend(attempt.length_info)
 
         if lm.world_size > 1:
             lm.barrier()
@@ -811,7 +951,11 @@ def evaluate(
         if len(task.instances) == 0:
             continue
 
-        task.apply_filters()
+        scored = repeat_scoring_utils.enabled(task)
+        if scored:
+            repeat_scoring_utils.apply_repeat_filters(task)
+        else:
+            task.apply_filters()
 
         ### Collect values of metrics on all datapoints ###
         # # unpack results and sort back in order and return control to Task
@@ -835,8 +979,12 @@ def evaluate(
             for doc_id, doc in doc_iterator:
                 doc_id_true = indices[doc_id] if indices else doc_id
                 requests = instances_by_doc_id[doc_id]
-                metrics = task.process_results(
-                    doc, [req.filtered_resps[filter_key] for req in requests]
+                metrics = (
+                    repeat_scoring_utils.score_attempts(task, doc, requests, filter_key)
+                    if scored
+                    else task.process_results(
+                        doc, [req.filtered_resps[filter_key] for req in requests]
+                    )
                 )
                 if log_samples:
                     target = task.doc_to_target(doc)
@@ -864,6 +1012,10 @@ def evaluate(
                         "prompt_hash": hash_string(requests[0].arguments[0]),
                         "target_hash": hash_string(str(target)),
                     }
+                    if scored:
+                        example["repeat_indices"] = list(
+                            range(task.get_config("repeats"))
+                        )
                     example.update(metrics)
                     acc["logged_samples"].append(example)
                 for metric, value in metrics.items():
@@ -882,7 +1034,7 @@ def evaluate(
                 for task_name, acc in eval_results_acc.items()
             }
             all_samples = lm.gather_object(rank_samples, dst=0)
-            if RANK == 0:
+            if lm.is_main_process:
                 for task_name, acc in eval_results_acc.items():
                     acc["logged_samples"] = list(
                         itertools.chain.from_iterable(
@@ -896,7 +1048,7 @@ def evaluate(
             for task_name, acc in eval_results_acc.items()
         }
         all_metrics = lm.gather_object(rank_metrics, dst=0)
-        if RANK == 0:
+        if lm.is_main_process:
             for task_name, acc in eval_results_acc.items():
                 metric_keys = {
                     metric_key
@@ -911,7 +1063,7 @@ def evaluate(
                         )
                     )
 
-    if RANK == 0:
+    if lm.is_main_process:
         res = _process_results(eval_results_acc, groups, bootstrap_iters)
 
         samples = None
@@ -920,6 +1072,18 @@ def evaluate(
             if LMEVAL_HASHMM and hasattr(lm, "MULTIMODAL"):
                 samples = hash_dict_images(samples)
 
-        return res._to_eval_results(samples=samples)
+        results = res._to_eval_results(samples=samples)
+        for name, protocol in results.get("repeat_protocols", {}).items():
+            protocol["seed_support"] = lm.repeat_seed_support
+            if name in eval_tasks:
+                # API models sample by temperature; they do not send do_sample.
+                gen_kwargs = eval_tasks[name].get_config("generation_kwargs") or {}
+                protocol["sampling_enabled"] = (
+                    float(gen_kwargs.get("temperature") or 0) > 0
+                )
+        model_metrics = lm.get_model_metrics()
+        if model_metrics:
+            results["model_metrics"] = model_metrics
+        return results
     else:
         return None

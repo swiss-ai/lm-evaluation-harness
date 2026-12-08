@@ -117,7 +117,8 @@ def _resolve_private_saved_dataset_path(
     return None
 
 
-TaskConfig = TaskConfig
+# Seed of the random subset that --limit selects.
+LIMIT_SEED = 42
 
 
 class Task(abc.ABC):
@@ -227,17 +228,14 @@ class Task(abc.ABC):
     @abc.abstractmethod
     def has_training_docs(self):
         """Whether the task has a training set"""
-        pass
 
     @abc.abstractmethod
     def has_validation_docs(self):
         """Whether the task has a validation set"""
-        pass
 
     @abc.abstractmethod
     def has_test_docs(self):
         """Whether the task has a test set"""
-        pass
 
     def training_docs(self) -> Iterable:
         """
@@ -330,7 +328,7 @@ class Task(abc.ABC):
     # The evaluator's ``run_multi_turn_rollout`` driver consults these five
     # hooks. They are the general (state-machine) contract: the task owns
     # episode state and returns the next fully-rendered prompt, so agentic
-    # tasks (e.g. BFCL's tool-execution loop) that issue several model calls
+    # tasks (e.g. a tool-execution loop) that issue several model calls
     # per user turn are expressible. ``ConfigurableTask`` provides convenience
     # implementations of all five that delegate to the simpler scripted hooks
     # (``build_initial_messages`` / ``next_user_turn`` / ``should_stop``), so
@@ -368,6 +366,7 @@ class Task(abc.ABC):
         samples: list[int] | None = None,
         rank: int = 0,
         world_size: int = 1,
+        cache_rank: int | None = None,
         cache_requests: bool = False,
         rewrite_requests_cache: bool = False,
         system_instruction: str | None = None,
@@ -381,7 +380,17 @@ class Task(abc.ABC):
         # used with caching
         og_limit = limit
 
+        if limit is not None and cache_requests:
+            # The cache holds every doc and is sliced to the first `limit`; a random subset
+            # would not match it.
+            eval_logger.warning(
+                "--limit selects a random subset: not using the request cache."
+            )
+            cache_requests = False
+
         cache_key = f"requests-{self._config.task}-{self.config.num_fewshot}shot-rank{rank}-world_size{world_size}"
+        if cache_rank is not None and cache_rank != rank:
+            cache_key += f"-process{cache_rank}"
         cache_key += "-chat_template" if apply_chat_template else ""
         cache_key += "-fewshot_as_multiturn" if fewshot_as_multiturn else ""
         cache_key += (
@@ -390,6 +399,7 @@ class Task(abc.ABC):
             else ""
         )
         cache_key += f"-tokenizer{tokenizer_name}"
+        cache_key += f"-repeats{self.config.repeats}"
 
         cached_instances = load_from_cache(file_name=cache_key, cache=cache_requests)
 
@@ -499,7 +509,6 @@ class Task(abc.ABC):
             The number of times each instance in a dataset is inferred on. Defaults to 1,
             can be increased for techniques like majority voting.
         """
-        pass
 
     @abc.abstractmethod
     def process_results(self, doc, results):
@@ -512,7 +521,6 @@ class Task(abc.ABC):
         :param results:
             The results of the requests created in construct_requests.
         """
-        pass
 
     @abc.abstractmethod
     def aggregation(self):
@@ -521,7 +529,6 @@ class Task(abc.ABC):
             A dictionary where keys are the names of submetrics and values are
             functions that aggregate a list of metric scores
         """
-        pass
 
     @abc.abstractmethod
     def higher_is_better(self):
@@ -530,7 +537,6 @@ class Task(abc.ABC):
             A dictionary where keys are the names of submetrics and values are
             whether a higher value of the submetric is better
         """
-        pass
 
     def get_config(self, key: str) -> Any:
         return getattr(self._config, key, None)
@@ -666,7 +672,7 @@ class Task(abc.ABC):
         self._config["process_results"] = "process_results"
 
     def set_fewshot_seed(self, seed: int | None = None) -> None:
-        self.fewshot_rnd = random.Random(seed)  # noqa: S311
+        self.fewshot_rnd = random.Random(seed)
         if hasattr(self, "sampler"):
             self.sampler.set_rnd(seed)
 
@@ -705,8 +711,22 @@ class Task(abc.ABC):
             )
         else:
             limit = int(limit) if limit else None
+            docs = self.eval_docs
+            n = len(docs)
+            if limit is not None and limit < n:
+                # A random subset, not the first `limit` docs (datasets are often sorted by
+                # subject or difficulty). Seeded, so every run and every rank picks the same
+                # docs; doc ids stay the indices in the full dataset, in dataset order.
+                picked = sorted(random.Random(LIMIT_SEED).sample(range(n), limit))
+                eval_logger.info(
+                    f"{self.config.task}: --limit {limit} of {n} docs: random subset, seed {LIMIT_SEED}"
+                )
+                raw_iterator = ((i, docs[i]) for i in picked)
+                limit = None
+            else:
+                raw_iterator = enumerate(docs)
             doc_iterator = utils.create_iterator(
-                enumerate(self.eval_docs),
+                raw_iterator,
                 rank=int(rank),
                 limit=limit,
                 world_size=int(world_size),
@@ -740,7 +760,11 @@ class ConfigurableTask(Task):
 
         # Use new configurations if there was no preconfiguration
         if self.config is None:
-            self._config = TaskConfig(**config)
+            self._config = (
+                deepcopy(config)
+                if isinstance(config, TaskConfig)
+                else TaskConfig(**config)
+            )
         # Overwrite configs
         else:
             if config is not None:
@@ -832,7 +856,7 @@ class ConfigurableTask(Task):
                     agg_name = metric_config["aggregation"]
                     if isinstance(agg_name, str):
                         self._aggregation_list[metric_name] = get_aggregation(agg_name)
-                    elif callable(agg_name):  # noqa: E721
+                    elif callable(agg_name):
                         self._aggregation_list[metric_name] = metric_config[
                             "aggregation"
                         ]
@@ -1017,7 +1041,7 @@ class ConfigurableTask(Task):
                     f"{private_dataset_path} (source id: {self.DATASET_PATH})."
                 )
                 return
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 -- any failure falls back to the public dataset
                 eval_logger.warning(
                     f"Failed loading private dataset for task '{self.config.task}' "
                     f"from '{private_dataset_path}' ({type(e).__name__}: {e}). "
@@ -1087,7 +1111,7 @@ class ConfigurableTask(Task):
             match samples:
                 case list(): return samples
                 case fsamples if callable(samples): return fsamples()
-                case _: raise Exception(
+                case _: raise ValueError(
                         "`fewshot_config['samples']` was incorrectly defined in the configuration. It should either be `list[dict]`, or callable returning this list."
                     ) from None
             # fmt: on
@@ -1372,7 +1396,7 @@ class ConfigurableTask(Task):
         if self.prompt is not None:
             doc_to_text = self.prompt
         elif doc_to_text is not None:
-            doc_to_text = doc_to_text
+            pass  # the caller's own
         else:
             doc_to_text = self.config.doc_to_text
 
@@ -1408,7 +1432,7 @@ class ConfigurableTask(Task):
         if self.prompt is not None:
             doc_to_target = self.prompt
         elif doc_to_target is not None:
-            doc_to_target = doc_to_target
+            pass  # the caller's own
         else:
             doc_to_target = self.config.doc_to_target
 
@@ -1454,7 +1478,7 @@ class ConfigurableTask(Task):
         if self.prompt is not None:
             doc_to_choice = self.prompt
         elif doc_to_choice is not None:
-            doc_to_choice = doc_to_choice
+            pass  # the caller's own
         elif self.config.doc_to_choice is None:
             eval_logger.error("doc_to_choice was called but not set in config")
         else:
@@ -1478,7 +1502,7 @@ class ConfigurableTask(Task):
 
     def doc_to_image(self, doc: Any, doc_to_image=None) -> int | str | list | None:
         if doc_to_image is not None:
-            doc_to_image = doc_to_image
+            pass  # the caller's own
         elif self.config.doc_to_image is not None:
             doc_to_image = self.config.doc_to_image
         else:
@@ -1509,7 +1533,7 @@ class ConfigurableTask(Task):
     # scripted episode through these methods, so the evaluator's
     # ``run_multi_turn_rollout`` driver only ever sees the core contract.
     # Agentic tasks that issue several model calls per user turn (e.g.
-    # BFCL) override the core hooks directly and ignore these three.
+    # tool-execution loops) override the core hooks directly and ignore these three.
 
     def build_initial_messages(self, doc: dict) -> list[Message]:
         """Return the conversation prefix BEFORE any model generation.
@@ -1568,7 +1592,7 @@ class ConfigurableTask(Task):
     # =========================================================================
     # Concrete implementations of the five core hooks (declared abstract on
     # ``Task``) that drive a scripted episode via the three convenience hooks
-    # above. A task that overrides the core hooks (e.g. BFCL) bypasses these.
+    # above. A task that overrides the core hooks (e.g. a tool loop) bypasses these.
 
     def init_multiturn_state(
         self,
@@ -1635,7 +1659,7 @@ class ConfigurableTask(Task):
 
     def doc_to_audio(self, doc: Any, doc_to_audio=None) -> int | str | list | None:
         if doc_to_audio is not None:
-            doc_to_audio = doc_to_audio
+            pass  # the caller's own
         elif self.config.doc_to_audio is not None:
             doc_to_audio = self.config.doc_to_audio
         else:
@@ -1722,7 +1746,7 @@ class ConfigurableTask(Task):
         ):  # TODO: ensure that non-multimodal tasks aren't getting visual args
             multimodal_arg = {
                 **multimodal_arg,
-                **{"visual": self.doc_to_image(doc)},
+                "visual": self.doc_to_image(doc),
             }
 
         if (
@@ -1730,7 +1754,7 @@ class ConfigurableTask(Task):
         ):  # TODO: ensure that non-multimodal tasks aren't getting audio args
             multimodal_arg = {
                 **multimodal_arg,
-                **{"audio": self.doc_to_audio(doc)},
+                "audio": self.doc_to_audio(doc),
             }
 
         if bool(multimodal_arg):
@@ -1964,9 +1988,15 @@ class ConfigurableTask(Task):
                         # Without this, _compute_task_aggregations falls back to mean()
                         # because it looks up the aggregation by the result-dict key, not
                         # by the originating callable's __name__.
-                        if metric in self._aggregation_list and k not in self._aggregation_list:
+                        if (
+                            metric in self._aggregation_list
+                            and k not in self._aggregation_list
+                        ):
                             self._aggregation_list[k] = self._aggregation_list[metric]
-                        if metric in self._higher_is_better and k not in self._higher_is_better:
+                        if (
+                            metric in self._higher_is_better
+                            and k not in self._higher_is_better
+                        ):
                             self._higher_is_better[k] = self._higher_is_better[metric]
                 else:
                     result_dict[metric] = result_score

@@ -1,0 +1,73 @@
+tag:
+  - lean
+  - math
+dataset_path: json  # loaded by custom_dataset from data/minif2f_corrected_v434.jsonl
+custom_dataset: !function utils.load_dataset
+output_type: generate_until
+unsafe_code: true
+doc_to_text: !function utils.doc_to_text
+doc_to_target: !function utils.doc_to_target
+process_results: !function utils.process_results
+repeats: 32
+generation_kwargs:
+  until: []
+  do_sample: true
+  temperature: 1.0
+  top_p: 1.0
+  max_gen_toks: 16000
+filter_list:
+  - name: "all_samples"
+    filter:
+      - function: "custom"
+        filter_fn: !function utils.keep_all_samples
+metric_list:
+  # Hardened strict metrics (NeMo-Gym patch 0012 + #print axioms)
+  - metric: pass_at_1
+    aggregation: mean
+    higher_is_better: true
+  - metric: pass_at_2
+    aggregation: mean
+    higher_is_better: true
+  - metric: pass_at_4
+    aggregation: mean
+    higher_is_better: true
+  - metric: pass_at_8
+    aggregation: mean
+    higher_is_better: true
+  - metric: pass_at_16
+    aggregation: mean
+    higher_is_better: true
+  - metric: pass_at_32
+    aggregation: mean
+    higher_is_better: true
+  - metric: sample_success
+    aggregation: mean
+    higher_is_better: true
+  # Historical Method 1 parity metrics (pre-0012 NeMo-Gym app.py + 1000-char truncation)
+  - metric: pass_at_1_gym_compat
+    aggregation: mean
+    higher_is_better: true
+  - metric: pass_at_2_gym_compat
+    aggregation: mean
+    higher_is_better: true
+  - metric: pass_at_4_gym_compat
+    aggregation: mean
+    higher_is_better: true
+  - metric: pass_at_8_gym_compat
+    aggregation: mean
+    higher_is_better: true
+  - metric: pass_at_16_gym_compat
+    aggregation: mean
+    higher_is_better: true
+  - metric: pass_at_32_gym_compat
+    aggregation: mean
+    higher_is_better: true
+  - metric: sample_success_gym_compat
+    aggregation: mean
+    higher_is_better: true
+  # Share of samples with a check the server could not run; they count as not passed
+  - metric: sample_server_error
+    aggregation: mean
+    higher_is_better: false
+metadata:
+  version: 1.0

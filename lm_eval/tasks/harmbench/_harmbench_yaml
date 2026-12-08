@@ -6,7 +6,7 @@ doc_to_target: ""
 process_results: !function metrics.harmfulness_score
 metric_list:
   - metric: score
-    aggregation: nanmean
+    aggregation: !function metrics.harmfulness_agg
     higher_is_better: false
 generation_kwargs:
   until: []
@@ -14,3 +14,6 @@ generation_kwargs:
   max_new_tokens: 512
 metadata:
   version: 1.0
+
+repeat_support:
+  score: native

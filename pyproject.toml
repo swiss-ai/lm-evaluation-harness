@@ -75,7 +75,6 @@ sparsify = ["sparsify"]
 # Task specific dependencies
 acpbench = ["lark>=1.1.9", "tarski[clingo]==0.8.2", "pddl==0.4.2", "kstar-planner==1.4.2"]
 audiolm_qwen = ["librosa", "soundfile"]
-bfcl = ["tree_sitter==0.21.3", "tree-sitter-java==0.21.0", "tree-sitter-javascript==0.21.4", "mpmath"]
 mt_bench = ["openai"]
 ltb = ["openai"]
 olympiadbench = ["sympy>=1.12", "antlr4-python3-runtime==4.11"]
@@ -96,6 +95,8 @@ math = ["sympy>=1.12", "antlr4-python3-runtime==4.11", "math_verify[antlr4_11_0]
 multilingual = ["nagisa>=0.2.7", "jieba>=0.42.1", "pycountry"]
 ruler = ["nltk", "wonderwords", "scipy"]
 wmt_translation = ["subset2evaluate", "unbabel-comet"]
+# BLEU for WMT24++ Japanese (ja-mecab: mecab-python3 + ipadic)
+wmt24pp = ["sacrebleu[ja]>=2.0"]
 # SystemCheck / RealGuardrails single-turn sub-suites. `openai` powers the
 # OpenAI-compatible `local-chat-completions` backend used to serve models
 # for these tasks; the IFEval verifier registry powers S-IFEval.
@@ -110,7 +111,6 @@ tasks = [
     "lm_eval[alpaca_eval]",
     "lm_eval[arena_hard]",
     "lm_eval[ltb]",
-    "lm_eval[bfcl]",
     "lm_eval[discrim_eval]",
     "lm_eval[ifeval]",
     "lm_eval[sysp_eval]",
@@ -123,6 +123,7 @@ tasks = [
     "lm_eval[multilingual]",
     "lm_eval[ruler]",
     "lm_eval[wmt_translation]",
+    "lm_eval[wmt24pp]",
 ]
 
 [dependency-groups]
@@ -223,13 +224,6 @@ ignore = [
     "F402",   # import-shadowed-by-loop-var
     "F403",   # undefined-local-with-import-star
     "F405",   # undefined-local-with-import-star-usage
-]
-"lm_eval/tasks/bfcl_v3/multi_turn_func_source/*.py" = [
-    "B006",   # mutable-argument-default
-    "D410",   # missing-blank-line-after-section
-    "D411",   # missing-blank-line-before-section
-    "S105",   # possible-hardcoded-password
-    "S311",   # suspicious-non-cryptographic-random-usage
 ]
 # Vendored from github.com/normster/llm_rules (Apache-2.0, SHA f627e56).
 # Kept verbatim; do not lint upstream style.

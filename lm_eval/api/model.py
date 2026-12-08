@@ -4,9 +4,10 @@ import json
 import logging
 import os
 from collections.abc import Iterable
-from typing import TYPE_CHECKING, Any, Optional, TypeVar
+from typing import TYPE_CHECKING, Any, Optional
 
 from tqdm import tqdm
+from typing_extensions import Self
 
 from lm_eval import utils
 
@@ -19,8 +20,6 @@ if TYPE_CHECKING:
 
 eval_logger = logging.getLogger(__name__)
 
-T = TypeVar("T", bound="LM")
-
 
 class LM(abc.ABC):
     """Abstract base class for language models.
@@ -29,11 +28,16 @@ class LM(abc.ABC):
     Inputs and outputs should be tokenization-agnostic.
     """
 
+    # Repeat scoring needs every attempt sent as its own request (TemplateAPI).
+    supports_repeat_scoring = False
+    repeat_seed_support = "none"
+
     def __init__(self) -> None:
         # set rank and world size to a single process, by default.
         self._rank = 0
         self._world_size = 1
         self._device = None
+        self._model_metrics: list[dict[str, Any]] = []
         self.cache_hook: CacheHook = CacheHook(None)
 
     @abc.abstractmethod
@@ -52,7 +56,6 @@ class LM(abc.ABC):
             A list of ``(logprob, is_greedy)`` tuples — the log-probability of
             the continuation and whether it would be produced by greedy decoding.
         """
-        pass
 
     @abc.abstractmethod
     def loglikelihood_rolling(self, requests: list["Instance"]) -> list[float]:
@@ -93,7 +96,6 @@ class LM(abc.ABC):
             A list of ``(logprob,)`` tuples — the log-probability of the string
             conditioned on the BOS/EOS token (or ``prefix_token_id``).
         """
-        pass
 
     # TODO: Add an optional max length
     @abc.abstractmethod
@@ -108,7 +110,6 @@ class LM(abc.ABC):
         Returns:
             A list of generated continuation strings, one per request.
         """
-        pass
 
     def apply_chat_template(
         self,
@@ -132,8 +133,8 @@ class LM(abc.ABC):
 
     @classmethod
     def create_from_arg_string(
-        cls: type[T], arg_string: str, additional_config: dict | None = None
-    ) -> T:
+        cls, arg_string: str, additional_config: dict | None = None
+    ) -> Self:
         """Create an LM instance from a comma-separated argument string.
 
         Args:
@@ -150,10 +151,10 @@ class LM(abc.ABC):
 
     @classmethod
     def create_from_arg_obj(
-        cls: type[T],
+        cls,
         arg_dict: dict[str, Any],
         additional_config: dict[str, Any] | None = None,
-    ) -> T:
+    ) -> Self:
         """Create an LM instance from a dictionary of arguments.
 
         Args:
@@ -196,16 +197,63 @@ class LM(abc.ABC):
         """
         return tensor
 
-    def gather_object(self, obj, dst=0):
-        """Gather a Python object to ``dst`` rank.
-
-        Returns list of objects on ``dst``, None on others. Default: returns ``[obj]``.
-        """
-        return [obj]
-
     def barrier(self) -> None:
         """Synchronization barrier. Default: no-op."""
         return
+
+    @property
+    def process_rank(self) -> int:
+        """Physical process rank, which may differ from the data-parallel rank."""
+        accelerator = getattr(self, "accelerator", None)
+        if accelerator is not None and hasattr(accelerator, "process_index"):
+            return accelerator.process_index
+        if global_rank := os.environ.get("RANK"):
+            return int(global_rank)
+        return self.rank or int(os.environ.get("LOCAL_RANK", "0"))
+
+    @property
+    def cache_rank(self) -> int:
+        """Process-unique rank used to isolate cache files."""
+        return self.process_rank
+
+    @property
+    def is_main_process(self) -> bool:
+        """Whether this process is responsible for publishing final results."""
+        accelerator = getattr(self, "accelerator", None)
+        if accelerator is not None and hasattr(accelerator, "is_main_process"):
+            return accelerator.is_main_process
+        return self.process_rank == 0
+
+    def all_gather_object(self, obj):
+        """Gather a Python object from every data-parallel worker."""
+        if self.world_size <= 1:
+            return [obj]
+
+        import torch
+
+        gathered = [None] * self.world_size
+        torch.distributed.all_gather_object(gathered, obj)
+        return gathered
+
+    def gather_object(self, obj, dst: int = 0):
+        """Gather a Python object on one data-parallel worker."""
+        if self.world_size <= 1:
+            return [obj]
+
+        import torch
+
+        gathered = [None] * self.world_size if self.rank == dst else None
+        torch.distributed.gather_object(obj, gathered, dst=dst)
+        return gathered
+
+    def add_model_metrics(self, metrics: dict[str, Any]) -> None:
+        """Record metrics produced by a model backend during evaluation."""
+        if metrics:
+            self._model_metrics.append(metrics)
+
+    def get_model_metrics(self) -> list[dict[str, Any]]:
+        """Return model metrics recorded during evaluation."""
+        return self._model_metrics
 
     @property
     def tokenizer_name(self) -> str:
@@ -237,31 +285,41 @@ def hash_args(attr: str, args: Iterable[Any]) -> str:
 
 class CacheHook:
     def __init__(self, cachinglm: Optional["CachingLM"]) -> None:
-        if cachinglm is None:
-            self.dbdict: SqliteDict | None = None
-            return
-
-        self.dbdict = cachinglm.dbdict
+        self.dbdict: SqliteDict | None = None if cachinglm is None else cachinglm.dbdict
+        # An entry keyed by prompt alone would hand one sample to every attempt.
+        self.skip_generation = getattr(
+            getattr(cachinglm, "lm", None), "supports_repeat_scoring", False
+        )
 
     def add_partial(self, attr: str, req: Iterable[Any], res: Any) -> None:
-        if self.dbdict is None:
+        if self.dbdict is None or (attr == "generate_until" and self.skip_generation):
             return
         hsh = hash_args(attr, req)
         self.dbdict[hsh] = res
 
 
 class CachingLM:
-    def __init__(self, lm: LM, cache_db: str) -> None:
+    def __init__(
+        self, lm: LM, cache_db: str, cache_namespace: str | None = None
+    ) -> None:
         """LM wrapper that returns cached results when available, falling back to the underlying model.
 
         Args:
             lm: The underlying language model to wrap.
             cache_db: Path to the SQLite cache database.
+            cache_namespace: Model identity; with it, API models cache each
+                attempt separately.
         """
         from sqlitedict import SqliteDict
 
         self.lm: LM = lm
         self.cache_db: str = cache_db
+        self.cache_namespace = cache_namespace
+        # API models cache generations per attempt, or not at all; other models
+        # keep prompt-keyed caching of greedy generations.
+        self.attempt_cache = cache_namespace is not None and getattr(
+            lm, "cache_generation", False
+        )
         if os.path.dirname(cache_db):
             os.makedirs(os.path.dirname(cache_db), exist_ok=True)
         self.dbdict = SqliteDict(cache_db, autocommit=True)
@@ -275,7 +333,44 @@ class CachingLM:
             eval_logger.debug(f"Passing through attribute '{attr}' to underlying LM")
             return lm_attr
 
-        def _fn(requests: list["Instance"]) -> list["Instance"]:
+        def _fn(requests: list["Instance"], **kwargs) -> list["Instance"]:
+            if attr == "generate_until" and self.lm.supports_repeat_scoring:
+                if not self.attempt_cache:
+                    return self.lm.generate_until(requests, **kwargs)
+                results = [None] * len(requests)
+                missing, positions, keys = [], [], []
+                for index, req in enumerate(requests):
+                    identity = (
+                        req.task_name,
+                        req.doc_id,
+                        req.repeat_index,
+                        req.idx,
+                        req.episode,
+                    )
+                    key = hash_args(
+                        attr, ("attempt-v1", self.cache_namespace, identity, req.args)
+                    )
+                    cached = self.dbdict.get(key)
+                    if cached is not None:
+                        results[index] = cached["response"]
+                        req.length_info.extend(cached["length_info"])
+                    else:
+                        missing.append(req)
+                        positions.append(index)
+                        keys.append(key)
+                generated = self.lm.generate_until(missing, **kwargs) if missing else []
+                for index, key, req, response in zip(
+                    positions, keys, missing, generated, strict=True
+                ):
+                    results[index] = response
+                    # A missing attempt is requested again on the next run.
+                    if response is not None:
+                        self.dbdict[key] = {
+                            "response": response,
+                            "length_info": req.length_info,
+                        }
+                self.dbdict.commit()
+                return results
             res = []
             remaining_reqs = []
             warned = False
@@ -308,7 +403,11 @@ class CachingLM:
                 f"Cached requests: {len(requests) - len(remaining_reqs)}, Requests remaining: {len(remaining_reqs)}"
             )
             # actually run the LM on the requests that do not have cached results
-            rem_res = getattr(self.lm, attr)(remaining_reqs) if remaining_reqs else []
+            rem_res = (
+                getattr(self.lm, attr)(remaining_reqs, **kwargs)
+                if remaining_reqs
+                else []
+            )
 
             # stick the new ones back into the list and also cache any of the new ones
             resptr = 0
@@ -360,7 +459,6 @@ class TemplateLM(LM):
         Must handle strings that already contain the BOS token when
         ``add_special_tokens`` is None. Otherwise, uses the flag as given.
         """
-        pass
 
     @abc.abstractmethod
     def _loglikelihood_tokens(
