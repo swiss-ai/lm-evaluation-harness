@@ -452,7 +452,11 @@ class LocalChatCompletion(LocalCompletionsAPI):
                     return True
             else:
                 after = rendered.partition(probe)[2]
-                if content in after and close in after[: after.rfind(content)]:
+                between = after[: after.rfind(content)] if content in after else ""
+                # With replay_reasoning the think tokens only wrap the server's field,
+                # and its renderer closes the reasoning in tokens of its own (the
+                # Apertus 2 format); without it they are what the template writes.
+                if close in between or (self.replay_reasoning and between.strip()):
                     return False
         return None
 
