@@ -62,6 +62,10 @@ When initializing a `TemplateAPI` instance or a subclass, you can provide severa
   - Timeout for API requests in seconds. With `stream`, it bounds the silence between two pieces of the response, not the whole request.
   - Default is 300.
 
+- `extra_headers` (dict, optional):
+  - Headers added to every request, next to the default `Authorization` (`header` replaces it instead). Pass it as its own argument, e.g. `--model_args model=...,base_url=... 'extra_headers={"X-Request-Timeout":"3600"}'`.
+  - Unset by default.
+
 - `stream` (bool, optional):
   - Receive generations as a stream (OpenAI-style APIs). Use it when generations are long and a proxy between you and the model drops silent connections, e.g. `--model_args ...,stream=True`. The response is reassembled into the non-streaming format, but a server may parse reasoning and tool calls with different code when streaming (vLLM does), so compare both on a new parser or model.
   - Loglikelihood requests, and generations that ask for `logprobs`, are not streamed. A stream that ends early is retried like any failed request.
