@@ -384,8 +384,8 @@ def test_concurrent_requests_continue_each_reasoning_after_its_own_prefix():
 def test_each_second_request_keeps_its_own_generation_settings(
     num_concurrent, differing
 ):
-    """The requests are sent sorted (longest first) and in chunks: each second request
-    still takes its seed, temperature and stop from its own request."""
+    """The requests go out in chunks: each second request still takes its seed and
+    temperature, and its answer its stop, from its own request."""
     model = chat(num_concurrent=num_concurrent)
     questions = ["Q0", "Q1 long", "Q2 much longer"]
     instances = [
@@ -433,6 +433,39 @@ def test_each_second_request_keeps_its_own_generation_settings(
     assert len({seed for seed, _ in firsts.values()}) == 3
     assert seconds == firsts
     assert [answer.strip() for answer in result] == questions
+
+
+@pytest.mark.parametrize("num_concurrent", [1, 8])
+def test_a_seed_of_none_stays_none_after_the_reasoning(num_concurrent):
+    model = chat(num_concurrent=num_concurrent)
+    instance = Instance(
+        request_type="generate_until",
+        doc={},
+        arguments=(
+            prefixed_instance(model).args[0],
+            {"until": [], "temperature": 0.7, "seed": None},
+        ),
+        idx=0,
+    )
+    seeds = []
+
+    def reply(payload):
+        seeds.append(payload["seed"])
+        if payload["messages"][-1]["role"] == "assistant":
+            return response(content=" B.")
+        return response("Whatever.", reasoning="thought")
+
+    async def areply(session, payload):
+        return reply(payload)
+
+    with (
+        patch.object(model, "_post", side_effect=reply),
+        patch.object(model, "_apost", side_effect=areply),
+        patch.object(model, "_replays_inline", return_value=False),
+    ):
+        model.generate_until([instance])
+
+    assert seeds == [None, None]
 
 
 class ContentTemplate:
