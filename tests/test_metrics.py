@@ -1,4 +1,4 @@
-import unittest.mock as mock
+import unittest.mock as mock  # noqa: PLR0402
 
 from lm_eval.api.metrics import _bootstrap_internal_no_mp, mean
 from lm_eval.api.task import ConfigurableTask

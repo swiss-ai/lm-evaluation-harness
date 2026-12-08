@@ -2057,13 +2057,13 @@ def process_docs(dataset: datasets.Dataset):
         try:
             if contains_indian_characters(diagnosis):
                 diagnosis = "NA"
-        except Exception:  # noqa: S110
+        except Exception:  # noqa: BLE001, S110
             pass
 
         try:
             if len(check_list_for_indian_characters(medicines_list)) > 0:
                 medicines_list = []
-        except Exception:  # noqa: S110
+        except Exception:  # noqa: BLE001, S110
             pass
 
         gold, gold_position = doc_to_target_obtain(doc)
@@ -2164,7 +2164,7 @@ def get_diagnosis(doc):
     elif "prescription_details" in results_dict:
         try:
             diagnosis = results_dict["prescription_details"]["disease_diagnosis"]
-        except Exception:
+        except Exception:  # noqa: BLE001
             diagnosis = "NA"
     elif "Symptoms/Complaints" in results_dict:
         symptoms = results_dict["Symptoms/Complaints"]
@@ -2187,7 +2187,7 @@ def get_medicines_list(doc):
                     for item in results_dict["medicine_details"]
                     if len(item.keys()) > 1
                 ]
-            except Exception:
+            except Exception:  # noqa: BLE001
                 try:
                     if "course_duration" not in results_dict["medicine_details"][0]:
                         medicines_sample = [
@@ -2206,7 +2206,7 @@ def get_medicines_list(doc):
                         ]
                     else:
                         medicines_sample = []
-                except Exception:
+                except Exception:  # noqa: BLE001
                     medicines_sample = []
 
         elif "medicine_dosage" in results_dict["medicine_details"][0]:

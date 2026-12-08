@@ -212,7 +212,7 @@ class MultiChoiceRegexFilter(RegexFilter):
                 # Collect choices from keys like choice_a, choice_b, choice_c, option_a, option_b, etc.
                 choices = []
                 for key in sorted(doc.keys()):
-                    if key.startswith("choice_") or key.startswith("option_"):
+                    if key.startswith("choice_") or key.startswith("option_"):  # noqa: PIE810
                         choices.append(doc[key])
 
             for c in choices:
@@ -321,5 +321,5 @@ class OrderedRegexFilter(Filter):
                 filtered.append(match)
             return filtered
 
-        filtered_resps = list(map(lambda x: filter_set(x), resps))
+        filtered_resps = list(map(lambda x: filter_set(x), resps))  # noqa: C417
         return filtered_resps

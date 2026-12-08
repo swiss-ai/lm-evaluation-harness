@@ -122,7 +122,7 @@ def bleu(items):
 
     Higher is better
     """
-    refs = list(zip(*items))[0]
+    refs = list(zip(*items))[0]  # noqa: RUF015
     preds = list(zip(*items))[1]
     refs, preds = _sacreformat(refs, preds)
     return sacrebleu.corpus_bleu(preds, refs).score
@@ -141,7 +141,7 @@ def chrf(items):
 
     Higher is better
     """
-    refs = list(zip(*items))[0]
+    refs = list(zip(*items))[0]  # noqa: RUF015
     preds = list(zip(*items))[1]
     refs, preds = _sacreformat(refs, preds)
     return sacrebleu.corpus_chrf(preds, refs).score
@@ -161,7 +161,7 @@ def chrfpp(items):
 
     Higher is better
     """
-    refs = list(zip(*items))[0]
+    refs = list(zip(*items))[0]  # noqa: RUF015
     preds = list(zip(*items))[1]
     refs, preds = _sacreformat(refs, preds)
     return sacrebleu.corpus_chrf(preds, refs, word_order=2).score
@@ -177,7 +177,7 @@ def ter(items):
 
     Lower is better
     """
-    refs = list(zip(*items))[0]
+    refs = list(zip(*items))[0]  # noqa: RUF015
     preds = list(zip(*items))[1]
     refs, preds = _sacreformat(refs, preds)
     return sacrebleu.corpus_ter(preds, refs).score
@@ -457,7 +457,7 @@ def ter_fn(items):  # This is a passthrough function
 def acc_all(items):
     # Only count as correct if all answers are labeled correctly for each question
     question_scoring_dict = {}
-    preds = list(zip(*items))[0]
+    preds = list(zip(*items))[0]  # noqa: RUF015
     docs = list(zip(*items))[1]
 
     for doc, pred in zip(docs, preds):
@@ -480,7 +480,7 @@ def acc_all(items):
     aggregation="mean",
 )
 def degeneration(items):
-    gold, pred = items
+    gold, pred = items  # noqa: RUF059
     if isinstance(pred, list):
         if not pred:
             return 0.0
@@ -491,7 +491,7 @@ def degeneration(items):
 def acc_all_stderr(items):
     # Only count as correct if all answers are labeled correctly for each question
     question_scoring_dict = {}
-    preds = list(zip(*items))[0]
+    preds = list(zip(*items))[0]  # noqa: RUF015
     docs = list(zip(*items))[1]
 
     for doc, pred in zip(docs, preds):

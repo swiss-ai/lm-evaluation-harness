@@ -7,8 +7,8 @@ from types import SimpleNamespace
 
 import pytest
 
-import lm_eval.api as api
-import lm_eval.evaluator as evaluator
+import lm_eval.api as api  # noqa: PLR0402
+import lm_eval.evaluator as evaluator  # noqa: PLR0402
 from lm_eval import tasks
 from lm_eval.utils import make_table
 
@@ -80,8 +80,8 @@ def test_evaluator(
     assert all(
         x == y
         for x, y in zip(
-            [y for _, y in r(e1).items()],
-            [y for _, y in r(e2).items()],
+            [y for _, y in r(e1).items()],  # noqa: PERF102
+            [y for _, y in r(e2).items()],  # noqa: PERF102
             strict=True,
         )
     )
@@ -239,7 +239,7 @@ def test_sysprompt_returns_only_requiring_tasks_in_mixed_list():
 
 
 class _FakeMarkdownTableWriter:
-    instances = []
+    instances = []  # noqa: RUF012
 
     def __init__(self):
         self.headers = []

@@ -94,7 +94,7 @@ def process_results_coqcat(doc, results):
     answers = [doc["answers"]["input_text"][turn_id - 1]]
     additional_answers_list = doc.get("additional_answers")
     if additional_answers_list:
-        for _key, additional_answers in additional_answers_list.items():
+        for _key, additional_answers in additional_answers_list.items():  # noqa: PERF102
             if additional_answers["input_text"][turn_id - 1].lower() not in map(
                 str.lower, answers
             ):
@@ -190,7 +190,7 @@ def rouge1_agg(items):
     """
     Higher is better
     """
-    refs = list(zip(*items))[0]
+    refs = list(zip(*items))[0]  # noqa: RUF015
     preds = list(zip(*items))[1]
     rouge_scorer = evaluate.load("rouge")
     return rouge_scorer.compute(predictions=preds, references=refs)["rouge1"]

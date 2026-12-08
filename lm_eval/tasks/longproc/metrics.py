@@ -194,7 +194,7 @@ def _evaluate_countdown_final_solution(nums, target, solution_text):
         return False
     for line in lines:
         try:
-            correct, a, b, c, op = _parse_line(line)
+            correct, a, b, c, op = _parse_line(line)  # noqa: RUF059
         except (ValueError, SyntaxError):
             return False
         if not correct:
@@ -392,7 +392,7 @@ def _evaluate_travel_search_procedure(output, gt_procedure):
         else:
             break
 
-    if idx < 0:
+    if idx < 0:  # noqa: PLR1730
         idx = 0
 
     return idx / len(gt_lines) if gt_lines else 0.0
@@ -471,14 +471,14 @@ def _string_to_pd(text_lines):
         for col in df.columns:
             df[col] = df[col].astype(str).apply(_normalize_answer_html)
         return df
-    except Exception:
+    except Exception:  # noqa: BLE001
         return None
 
 
 def _compute_html_to_tsv_metrics(prediction_text, groundtruth_text):
     """Compute precision / recall / F1 between predicted and ground-truth TSV."""
     try:
-        import pandas  # noqa: F401
+        import pandas
 
         del pandas
     except ImportError as e:
@@ -511,7 +511,7 @@ def _compute_html_to_tsv_metrics(prediction_text, groundtruth_text):
             else 0.0
         )
         return {"precision": precision, "recall": recall, "f1": f1, "error": None}
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         return {"precision": 0.0, "recall": 0.0, "f1": 0.0, "error": str(exc)}
 
 
@@ -526,7 +526,7 @@ def process_results_html_to_tsv(doc, results):
             if "```tsv" in prediction:
                 prediction = prediction.split("```tsv")[1]
             prediction = prediction.strip()
-    except Exception:
+    except Exception:  # noqa: BLE001
         return {
             "score": 0.0,
             "f1": 0.0,
@@ -581,7 +581,7 @@ def _evaluate_spoc_code(code, testcases):
     Uses a temporary directory for isolation.  Returns (success: bool, error_msg: str).
     """
     full_program = _SPOC_IMPORT_HEADER + code
-    file_hash = hashlib.sha1(full_program.encode("utf-8")).hexdigest()[-16:]
+    file_hash = hashlib.sha1(full_program.encode("utf-8")).hexdigest()[-16:]  # noqa: S324
 
     tmpdir = tempfile.mkdtemp(prefix="longproc_spoc_")
     cpp_file = os.path.join(tmpdir, file_hash + ".cpp")
@@ -593,8 +593,8 @@ def _evaluate_spoc_code(code, testcases):
 
         # Compile
         try:
-            subprocess.check_output(
-                ["g++", "-std=c++11", "-O", "-o", exe_file, cpp_file],
+            subprocess.check_output(  # noqa: S603
+                ["g++", "-std=c++11", "-O", "-o", exe_file, cpp_file],  # noqa: S607
                 stderr=subprocess.STDOUT,
             )
         except subprocess.CalledProcessError:
@@ -607,7 +607,7 @@ def _evaluate_spoc_code(code, testcases):
 
         # Execute against test cases
         for inputs, outputs in testcases[:10]:
-            proc = Popen([exe_file], stdin=PIPE, stdout=PIPE, stderr=PIPE)
+            proc = Popen([exe_file], stdin=PIPE, stdout=PIPE, stderr=PIPE)  # noqa: S603
             msg = ("\n".join(inputs) + "\n").encode("utf-8")
             try:
                 proc_out, _ = proc.communicate(msg, timeout=3)
@@ -622,7 +622,7 @@ def _evaluate_spoc_code(code, testcases):
                 return False, "exec error"
             except UnicodeDecodeError:
                 return False, "decode error"
-            except Exception:
+            except Exception:  # noqa: BLE001
                 return False, "unknown error"
 
         return True, ""
@@ -642,7 +642,7 @@ def process_results_pseudo_to_code(doc, results):
     try:
         parsed_pred = re.sub(r"```c\+\+", "```cpp", prediction)
         parsed_pred = re.search(r"```cpp([\s\S]*)```", parsed_pred).group(1)
-    except Exception:
+    except Exception:  # noqa: BLE001
         return {
             "score": 0.0,
             "accuracy": 0.0,

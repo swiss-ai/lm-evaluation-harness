@@ -30,7 +30,7 @@ class UppercaseFilter(Filter):
 
 @register_filter("map")
 class MapFilter(Filter):
-    def __init__(self, mapping_dict: dict = None, default_value=None) -> None:
+    def __init__(self, mapping_dict: dict = None, default_value=None) -> None:  # noqa: RUF013
         """
         Initializes the MapFilter with a given mapping dictionary and default value.
 
@@ -88,7 +88,7 @@ class SPANFilter(Filter):
                 text = re.sub(rf"\b{re.escape(key)}\s*:", f"{value}:", text)
 
             text = "$".join(i for i in text.split("$$"))
-            return text.rstrip("$$")
+            return text.rstrip("$$")  # noqa: B005
 
         def format_named_entities(text):
             """

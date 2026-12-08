@@ -226,7 +226,7 @@ class TestComputeTaskAggregations:
     def test_sample_count_does_not_depend_on_metric_order(self):
         # Three documents were scored for acc; only one of them also produced f1,
         # which is what a task does when a sample is unscorable for one metric
-        # (a refusal, an unparseable answer, an empty extraction).
+        # (a refusal, an unparsable answer, an empty extraction).
         task = MockEvalTask("t", agg={"acc": mean, "f1": mean})
         acc_first = {("acc", "none"): [1.0, 0.0, 1.0], ("f1", "none"): [0.5]}
         f1_first = {("f1", "none"): [0.5], ("acc", "none"): [1.0, 0.0, 1.0]}
@@ -328,7 +328,7 @@ class TestCollectResults:
         return task, make_result_acc(task, raw, logged_samples=["s1", "s2"])
 
     def test_single_task_basic_collection(self):
-        task, acc = self._simple_acc()
+        task, acc = self._simple_acc()  # noqa: RUF059
         result = _collect_results({"my_task": acc}, bootstrap_iters=0)
         assert "my_task" in result.metrics
         m = result.metrics["my_task"]
@@ -337,7 +337,7 @@ class TestCollectResults:
         assert m["sample_len"] == 4
 
     def test_alias_from_task_config(self):
-        task, acc = self._simple_acc()
+        task, acc = self._simple_acc()  # noqa: RUF059
         result = _collect_results({"my_task": acc}, bootstrap_iters=0)
         assert result.metrics["my_task"]["alias"] == "My Task"
 
@@ -354,27 +354,27 @@ class TestCollectResults:
         assert result.configs["my_task"] == task.dump_config()
 
     def test_versions_populated(self):
-        task, acc = self._simple_acc()
+        task, acc = self._simple_acc()  # noqa: RUF059
         result = _collect_results({"my_task": acc}, bootstrap_iters=0)
         assert result.versions["my_task"] == 1
 
     def test_num_fewshot_populated(self):
-        task, acc = self._simple_acc()
+        task, acc = self._simple_acc()  # noqa: RUF059
         result = _collect_results({"my_task": acc}, bootstrap_iters=0)
         assert result.num_fewshot["my_task"] == 5
 
     def test_higher_is_better_populated(self):
-        task, acc = self._simple_acc()
+        task, acc = self._simple_acc()  # noqa: RUF059
         result = _collect_results({"my_task": acc}, bootstrap_iters=0)
         assert result.higher_is_better["my_task"] == {"acc": True}
 
     def test_samples_populated(self):
-        task, acc = self._simple_acc()
+        task, acc = self._simple_acc()  # noqa: RUF059
         result = _collect_results({"my_task": acc}, bootstrap_iters=0)
         assert result.samples["my_task"] == ["s1", "s2"]
 
     def test_groups_stored(self):
-        task, acc = self._simple_acc()
+        task, acc = self._simple_acc()  # noqa: RUF059
         g = Group(name="grp")
         result = _collect_results(
             {"my_task": acc}, groups={"grp": g}, bootstrap_iters=0
@@ -382,7 +382,7 @@ class TestCollectResults:
         assert result.groups == {"grp": g}
 
     def test_groups_default_to_empty(self):
-        task, acc = self._simple_acc()
+        task, acc = self._simple_acc()  # noqa: RUF059
         result = _collect_results({"my_task": acc}, groups=None, bootstrap_iters=0)
         assert result.groups == {}
 
