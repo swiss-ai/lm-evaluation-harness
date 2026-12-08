@@ -4,6 +4,7 @@ import inspect
 import logging
 from copy import deepcopy
 from dataclasses import fields
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 from lm_eval.api.group import Group
@@ -55,7 +56,10 @@ class TaskFactory:
 
             case Entry(kind=Kind.GROUP):
                 raw_cfg = self._load_full_config(entry, None)
-                return self._build_group(entry.name, raw_cfg, overrides, registry)
+                base_dir = entry.yaml_path.parent if entry.yaml_path else None
+                return self._build_group(
+                    entry.name, raw_cfg, overrides, registry, base_dir=base_dir
+                )
 
             case _:
                 return self._build_task(entry, overrides)
@@ -88,6 +92,7 @@ class TaskFactory:
         raw_cfg: dict[str, Any],
         overrides: dict[str, Any] | None,
         registry: dict[str, Entry],
+        base_dir: Path | None = None,
     ) -> Group:
         """Build a Group with its children populated.
 
@@ -118,7 +123,7 @@ class TaskFactory:
         task_field = raw_cfg.get("task")
         if isinstance(task_field, list):
             for child in self._build_group_members(
-                task_field, group_name, merged_overrides, registry
+                task_field, group_name, merged_overrides, registry, base_dir=base_dir
             ):
                 group.add(child)
 
@@ -130,6 +135,7 @@ class TaskFactory:
         group_name: str,
         overrides: dict[str, Any] | None,
         registry: dict[str, Entry],
+        base_dir: Path | None = None,
     ) -> list[Task | Group]:
         """Build group members from task: list syntax.
 
@@ -172,7 +178,9 @@ class TaskFactory:
                         # tag of the same name as a child)
                         name = f"{group_name}::{name}"
                         children.append(
-                            self._build_group(name, item, overrides, registry)
+                            self._build_group(
+                                name, item, overrides, registry, base_dir=base_dir
+                            )
                         )
                     continue
 
@@ -190,7 +198,10 @@ class TaskFactory:
             # Handle inline task (not in registry)
             if base_name not in registry:
                 namespaced = f"{group_name}::{base_name}"
-                task_cfg: dict[str, Any] = {**item_overrides, "task": namespaced}
+                task_cfg: dict[str, Any] = {
+                    **_resolve_inline_include(item_overrides, base_dir, group_name),
+                    "task": namespaced,
+                }
                 task_cfg["metadata"] = task_cfg.get("metadata", {}) | self._meta
                 children.append(ConfigurableTask(config=task_cfg))
                 continue
@@ -280,6 +291,37 @@ class TaskFactory:
             str(entry.yaml_path) if entry.yaml_path else "inline"
         )
         return cfg
+
+
+def _resolve_inline_include(
+    cfg: dict[str, Any], base_dir: Path | None, group_name: str
+) -> dict[str, Any]:
+    """Merge an inline task's ``include:`` files under its own keys.
+
+    ``load_yaml`` resolves ``include:`` only at the top of a YAML file, so a task
+    defined inline in a group's ``task:`` list would otherwise pass the key on to
+    ``TaskConfig`` unresolved. Relative paths resolve against the directory of the
+    group YAML, the same as a file-level include there.
+    """
+    if "include" not in cfg:
+        return cfg
+    cfg = dict(cfg)
+    includes = cfg.pop("include")
+    merged: dict[str, Any] = {}
+    for inc in includes if isinstance(includes, list) else [includes]:
+        inc_path = Path(inc)
+        if not inc_path.is_absolute():
+            if base_dir is None:
+                raise ValueError(
+                    f"Inline task in group '{group_name}' includes {inc!r}, but the "
+                    "group has no YAML file to resolve the path against"
+                )
+            inc_path = base_dir / inc_path
+        inc_cfg = deepcopy(load_yaml(inc_path, resolve_func=True))
+        inc_cfg.pop("task_list", None)
+        merged.update(inc_cfg)
+    merged.update(cfg)  # the task's own keys win
+    return merged
 
 
 def _ctor_accepts_config(cls) -> bool:

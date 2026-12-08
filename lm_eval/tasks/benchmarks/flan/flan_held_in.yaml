@@ -4,8 +4,13 @@ task:
   # ANLI R1
   - group: anli_r1_flan
     group_alias: ANLI R1
+    # Dataset of the registered task these prompts are based on; the
+    # template has none, and members inherit these group-level keys.
+    dataset_path: facebook/anli
+    training_split: train_r1
+    validation_split: dev_r1
     aggregate_metric_list:
-      - metric: acc
+      - metric: exact_match
         weight_by_size: True
     task:
       - task: anli_r1_prompt-0
@@ -37,6 +42,8 @@ task:
         task_alias: prompt-5
         include: _held_in_template_yaml
         doc_to_text: "Read the following paragraph and determine if the hypothesis is true:\n\n{{premise}}\n\nOPTIONS:\n- Yes\n- It's impossible to say\n- No\nHypothesis: {{hypothesis}}\n\n\n"
+        # The FLAN prompt ends in newlines; no extra space before the answer.
+        target_delimiter: ""
         doc_to_target: "{{[\"Yes\", \"It's impossible to say\", \"No\"][label]}}"
       - task: anli_r1_prompt-6
         task_alias: prompt-6
@@ -56,8 +63,13 @@ task:
   # ANLI R2
   - group: anli_r2_flan
     group_alias: ANLI R2
+    # Dataset of the registered task these prompts are based on; the
+    # template has none, and members inherit these group-level keys.
+    dataset_path: facebook/anli
+    training_split: train_r2
+    validation_split: dev_r2
     aggregate_metric_list:
-      - metric: acc
+      - metric: exact_match
         weight_by_size: True
     task:
       - task: anli_r2_prompt-0
@@ -89,6 +101,8 @@ task:
         task_alias: prompt-5
         include: _held_in_template_yaml
         doc_to_text: "Read the following paragraph and determine if the hypothesis is true:\n\n{{premise}}\n\nOPTIONS:\n- Yes\n- It's impossible to say\n- No\nHypothesis: {{hypothesis}}\n\n\n"
+        # The FLAN prompt ends in newlines; no extra space before the answer.
+        target_delimiter: ""
         doc_to_target: "{{[\"Yes\", \"It's impossible to say\", \"No\"][label]}}"
       - task: anli_r2_prompt-6
         task_alias: prompt-6
@@ -108,8 +122,13 @@ task:
   # ANLI R3
   - group: anli_r3_flan
     group_alias: ANLI R3
+    # Dataset of the registered task these prompts are based on; the
+    # template has none, and members inherit these group-level keys.
+    dataset_path: facebook/anli
+    training_split: train_r3
+    validation_split: dev_r3
     aggregate_metric_list:
-      - metric: acc
+      - metric: exact_match
         weight_by_size: True
     task:
       - task: anli_r3_prompt-0
@@ -141,6 +160,8 @@ task:
         task_alias: prompt-5
         include: _held_in_template_yaml
         doc_to_text: "Read the following paragraph and determine if the hypothesis is true:\n\n{{premise}}\n\nOPTIONS:\n- Yes\n- It's impossible to say\n- No\nHypothesis: {{hypothesis}}\n\n\n"
+        # The FLAN prompt ends in newlines; no extra space before the answer.
+        target_delimiter: ""
         doc_to_target: "{{[\"Yes\", \"It's impossible to say\", \"No\"][label]}}"
       - task: anli_r3_prompt-6
         task_alias: prompt-6
@@ -160,8 +181,14 @@ task:
   # Arc Easy
   - group: arc_easy_flan
     group_alias: Arc Easy
+    # Dataset of the registered task these prompts are based on; the
+    # template has none, and members inherit these group-level keys.
+    dataset_path: allenai/ai2_arc
+    dataset_name: ARC-Easy
+    training_split: train
+    validation_split: validation
     aggregate_metric_list:
-      - metric: acc
+      - metric: exact_match
         weight_by_size: True
     task:
       - task: arc_easy_prompt-0
@@ -202,8 +229,14 @@ task:
   # Arc Challenge
   - group: arc_challenge_flan
     group_alias: Arc Challenge
+    # Dataset of the registered task these prompts are based on; the
+    # template has none, and members inherit these group-level keys.
+    dataset_path: allenai/ai2_arc
+    dataset_name: ARC-Challenge
+    training_split: train
+    validation_split: validation
     aggregate_metric_list:
-      - metric: acc
+      - metric: exact_match
         weight_by_size: True
     task:
       - task: arc_challenge_prompt-0
@@ -244,8 +277,14 @@ task:
   # BoolQ
   - group: boolq_flan
     group_alias: BoolQ
+    # Dataset of the registered task these prompts are based on; the
+    # template has none, and members inherit these group-level keys.
+    dataset_path: aps/super_glue
+    dataset_name: boolq
+    training_split: train
+    validation_split: validation
     aggregate_metric_list:
-      - metric: acc
+      - metric: exact_match
         weight_by_size: True
     task:
       - task: boolq_prompt-0
@@ -301,8 +340,14 @@ task:
   # RTE
   - group: rte_flan
     group_alias: RTE
+    # Dataset of the registered task these prompts are based on; the
+    # template has none, and members inherit these group-level keys.
+    dataset_path: nyu-mll/glue
+    dataset_name: rte
+    training_split: train
+    validation_split: validation
     aggregate_metric_list:
-      - metric: acc
+      - metric: exact_match
         weight_by_size: True
     metadata:
       version: 1.1

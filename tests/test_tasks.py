@@ -46,6 +46,10 @@ def get_new_tasks_else_default():
     return task_list or TASKS
 
 
+# Tokenizer handed to synthetic tasks that cannot load without one.
+SYNTHETIC_TASK_TOKENIZER = "Qwen/Qwen3-0.6B"
+
+
 def task_class(
     task_names: list[str], task_manager: TaskManager | None = None
 ) -> list[ConfigurableTask]:
@@ -58,9 +62,23 @@ def task_class(
         task_manager = TaskManager()
 
     res = {}
+    synthetic_manager = None
     for name in task_names:
         try:
-            res.update(task_manager.load([name])["tasks"])
+            try:
+                res.update(task_manager.load([name])["tasks"])
+            except AssertionError as error:
+                # Synthetic tasks (RULER, babilong) build their data with the
+                # model's tokenizer at load time; give them a small public one.
+                if "tokenizer" not in str(error).lower():
+                    raise
+                if synthetic_manager is None:
+                    from lm_eval.tasks import TaskManager
+
+                    synthetic_manager = TaskManager(
+                        metadata={"tokenizer": SYNTHETIC_TASK_TOKENIZER}
+                    )
+                res.update(synthetic_manager.load([name])["tasks"])
         except (datasets.exceptions.DatasetNotFoundError, GatedRepoError) as error:
             # CI has no token with access to gated datasets; any other missing dataset fails.
             if "gated" not in str(error).lower():
