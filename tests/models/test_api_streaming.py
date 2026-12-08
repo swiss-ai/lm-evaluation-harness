@@ -162,3 +162,38 @@ def test_loglikelihood_logprobs_and_default_are_not_streamed():
     assert not streaming._streams({"logprobs": True})
     assert not streaming._streams({"logprobs": 0})
     assert streaming._streams({"logprobs": False})
+
+
+@pytest.mark.parametrize("concurrent", [False, True])
+def test_extra_headers_are_sent_next_to_the_authorization(concurrent, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "key")
+    seen = []
+
+    async def handler(request):
+        seen.append(request.headers)
+        return web.json_response({"choices": [{"index": 0, "text": "ok"}]})
+
+    async def run():
+        app = web.Application()
+        app.router.add_post("/v1/completions", handler)
+        runner = web.AppRunner(app)
+        await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        model = LocalCompletionsAPI(
+            base_url=f"http://127.0.0.1:{runner.addresses[0][1]}/v1/completions",
+            model="m",
+            tokenizer_backend=None,
+            extra_headers={"X-Request-Timeout": 3600},
+        )
+        try:
+            if not concurrent:
+                return await asyncio.to_thread(model._post, {"prompt": "p"})
+            async with ClientSession() as session:
+                return await model._apost(session, {"prompt": "p"})
+        finally:
+            await runner.cleanup()
+
+    asyncio.run(run())
+    assert seen[0]["X-Request-Timeout"] == "3600"
+    assert seen[0]["Authorization"] == "Bearer key"

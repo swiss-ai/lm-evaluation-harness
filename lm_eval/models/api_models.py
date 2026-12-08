@@ -444,6 +444,9 @@ class TemplateAPI(TemplateLM):
         # parsers may behave differently when streaming.
         stream: bool = False,
         header: dict[str, str] | None = None,
+        # headers sent with every request in addition to `header` (which replaces the
+        # default and so the Authorization), e.g. {"X-Request-Timeout": "3600"}
+        extra_headers: dict[str, str] | None = None,
         max_images: int = 1,
         # extra keyword arguments for the chat template, e.g. {"reasoning_effort": "high"};
         # only used where the template is rendered client-side with an HF tokenizer
@@ -485,6 +488,7 @@ class TemplateAPI(TemplateLM):
         self.base_url = base_url
         self.tokenizer = tokenizer
         self._header = header
+        self.extra_headers = {k: str(v) for k, v in (extra_headers or {}).items()}
         if not isinstance(batch_size, int) and "auto" in batch_size:
             eval_logger.warning(
                 "Automatic batch size is not supported for API models. Defaulting to batch size 1."
@@ -943,7 +947,7 @@ class TemplateAPI(TemplateLM):
         response = requests.post(
             url or self.base_url,
             json=payload,
-            headers=self.header,
+            headers={**self.header, **self.extra_headers},
             verify=self.verify_certificate,
             timeout=self.timeout,
             **({"stream": True} if streams else {}),
@@ -979,7 +983,7 @@ class TemplateAPI(TemplateLM):
         async with session.post(
             self.base_url,
             json=payload,
-            headers=self.header,
+            headers={**self.header, **self.extra_headers},
             **options,
         ) as response:
             if not response.ok:
