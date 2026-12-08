@@ -116,13 +116,24 @@ def estimate_pass_at_k(n: int, c: int, k: int) -> float:
 # ---------------------------------------------------------------------------
 
 
+def _strip_outer_fences(text: str, flags: int = 0) -> str:
+    """Drop a leading and a trailing code fence, in time linear in ``len(text)``.
+
+    A model can write very long runs of blank space. A regex that lets whitespace
+    precede the closing fence takes quadratic time on them, so don't use one here
+    or in the code-block extractors.
+    """
+    text = re.sub(r"^\s*```(?:lean4|lean3|lean)?\s*", "", text, flags=flags)
+    return text.rstrip().removesuffix("```").strip()
+
+
 def _extract_code_block_legacy(
     text: str, languages: list[str] | None = None, extract_code_mode: str = "last"
 ) -> str:
     if languages is None:
         languages = [""]
     for language in languages:
-        matches = re.findall(rf"```{language}\s*\n?(.*?)\n?```", text, re.DOTALL)
+        matches = re.findall(rf"```{language}(.*?)```", text, re.DOTALL)
         if matches:
             idx = 0 if extract_code_mode == "first" else -1
             return matches[idx].strip()
@@ -139,9 +150,7 @@ def clean_formal_generation_legacy(
     )
     if extracted:
         return extracted
-    return re.sub(
-        r"^\s*```(?:lean4|lean3|lean)?\s*|\s*```[\s]*$", "", generation
-    ).strip()
+    return _strip_outer_fences(generation)
 
 
 def extract_proof_only_legacy(lean_code: str) -> str:
@@ -334,7 +343,7 @@ def _extract_code_block_strict(
 
     for language in languages:
         matches = re.findall(
-            rf"```{re.escape(language)}\s*\n?(.*?)\n?```",
+            rf"```{re.escape(language)}(.*?)```",
             text,
             re.DOTALL | re.IGNORECASE,
         )
@@ -354,12 +363,7 @@ def clean_formal_generation_strict(
     )
     if extracted:
         return extracted
-    return re.sub(
-        r"^\s*```(?:lean4|lean3|lean)?\s*|\s*```[\s]*$",
-        "",
-        generation,
-        flags=re.IGNORECASE,
-    ).strip()
+    return _strip_outer_fences(generation, flags=re.IGNORECASE)
 
 
 def _find_target_header_line(
