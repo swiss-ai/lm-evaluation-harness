@@ -184,6 +184,39 @@ def test_a_template_that_trims_the_prefix_is_accepted():
         assert model._replays_inline(prompt) is False
 
 
+def render_own_tokens(messages, continue_final=True, drops_reasoning=False):
+    """A server whose format closes the reasoning in tokens of its own (as the
+    Apertus 2 plugin): the client's think tokens appear nowhere in it."""
+    text = ""
+    for message in messages:
+        if message["role"] == "assistant":
+            reasoning = "" if drops_reasoning else message.get("reasoning", "")
+            text += f"<|out|>think<|hdr|>{reasoning}<|/out|>"
+            text += f"<|out|>reply<|hdr|>{message['content']}"
+        else:
+            text += f"<{message['role']}>{message['content']}"
+    return text
+
+
+@pytest.mark.parametrize(
+    "replay_reasoning, drops_reasoning, accepted",
+    [(True, False, True), (True, True, False), (False, False, False)],
+)
+def test_a_server_that_closes_the_reasoning_in_its_own_tokens(
+    replay_reasoning, drops_reasoning, accepted
+):
+    model = chat(replay_reasoning=replay_reasoning)
+    prompt = prefixed_instance(model).args[0]
+    template = partial(render_own_tokens, drops_reasoning=drops_reasoning)
+    patched, _ = server(model, template)
+    with patched:
+        if accepted:
+            assert model._replays_inline(prompt) is False
+        else:
+            with pytest.raises(RuntimeError, match="neither"):
+                model._replays_inline(prompt)
+
+
 def server(model, template=render, fail=None):
     """Patch the model's POSTs to a /tokenize and /detokenize with ``template``."""
     calls = []
