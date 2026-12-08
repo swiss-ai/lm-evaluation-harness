@@ -1629,9 +1629,9 @@ class TemplateAPI(TemplateLM):
         if self._concurrent <= 1:
             pbar = tqdm(desc="Requesting API", total=len(requests))
             for chunk in chunked:
-                contexts, all_gen_kwargs, encodings_list = zip(*chunk)
+                contexts, chunk_gen_kwargs, encodings_list = zip(*chunk)
                 if self.tokenized_requests:
-                    max_gen_toks = all_gen_kwargs[0].get(
+                    max_gen_toks = chunk_gen_kwargs[0].get(
                         "max_gen_toks", self._max_gen_toks
                     )
                     max_context_len = self.max_length - max_gen_toks
@@ -1653,7 +1653,7 @@ class TemplateAPI(TemplateLM):
                 )(self.model_call)(
                     messages=req,
                     generate=True,
-                    gen_kwargs=self._sent_gen_kwargs(all_gen_kwargs[0]),
+                    gen_kwargs=self._sent_gen_kwargs(chunk_gen_kwargs[0]),
                 )
                 generated = self.parse_generations(outputs=outputs, contexts=contexts)
                 reasons = parse_finish_reasons(outputs)
@@ -1687,15 +1687,15 @@ class TemplateAPI(TemplateLM):
                     ):
                         self.cache_hook.add_partial(
                             "generate_until",
-                            (context, all_gen_kwargs[0]),
+                            (context, chunk_gen_kwargs[0]),
                             generated_text,
                         )
                     pbar.update(1)
         else:
             for chunk in chunked:
-                contexts, all_gen_kwargs, encodings_list = zip(*chunk)
+                contexts, chunk_gen_kwargs, encodings_list = zip(*chunk)
                 if self.tokenized_requests:
-                    max_gen_toks = all_gen_kwargs[0].get(
+                    max_gen_toks = chunk_gen_kwargs[0].get(
                         "max_gen_toks", self._max_gen_toks
                     )
                     max_context_len = self.max_length - max_gen_toks
@@ -1710,14 +1710,16 @@ class TemplateAPI(TemplateLM):
                         )
 
                 req = encodings_list if self.tokenized_requests else contexts
-                seeds = [kw.get("seed") for kw in all_gen_kwargs]
+                seeds = [kw.get("seed") for kw in chunk_gen_kwargs]
                 results = itertools.chain.from_iterable(
                     asyncio.run(
                         self.get_batched_requests(
                             req,
-                            cache_keys=list(zip(contexts, all_gen_kwargs, strict=True)),
+                            cache_keys=list(
+                                zip(contexts, chunk_gen_kwargs, strict=True)
+                            ),
                             generate=True,
-                            gen_kwargs=self._sent_gen_kwargs(all_gen_kwargs[0]),
+                            gen_kwargs=self._sent_gen_kwargs(chunk_gen_kwargs[0]),
                             request_seeds=seeds if len(set(seeds)) > 1 else None,
                         )
                     )

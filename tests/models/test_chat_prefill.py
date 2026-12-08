@@ -437,3 +437,51 @@ def test_the_server_is_not_checked_when_nothing_was_reasoned():
 def test_reasoning_in_the_continuation_is_not_part_of_the_answer():
     result, _ = run(chat(), response("Whatever."), response(" B.", reasoning="maybe A"))
     assert [answer.strip() for answer in result] == ["B"]
+
+
+@pytest.mark.parametrize("num_concurrent", [1, 4])
+def test_each_prefill_is_continued_with_its_own_generation_arguments(num_concurrent):
+    """Requests are sent grouped by their arguments; the second pass must not take
+    those of the last group."""
+    model = chat(num_concurrent=num_concurrent)
+    prefixed = model.apply_chat_template(
+        [QUESTION, PREFIX], add_generation_prompt=False
+    )
+    plain = model.apply_chat_template([QUESTION])
+    requests = [
+        Instance(
+            request_type="generate_until",
+            doc={},
+            arguments=(prompt, {"until": [until], "temperature": temperature}),
+            idx=i,
+        )
+        for i, (prompt, until, temperature) in enumerate(
+            [(prefixed, ".", 0.0), (prefixed, ";", 0.2), (plain, "!", 0.7)]
+        )
+    ]
+    sent = []
+
+    def reply(payload):
+        sent.append(payload)
+        if payload.get("continue_final_message"):
+            return response(content=" B")
+        return response("Whatever", reasoning="it is B")
+
+    def model_call(messages, generate=True, gen_kwargs=None, **_):
+        return reply(
+            model._create_payload(
+                model.create_message(messages), gen_kwargs=dict(gen_kwargs)
+            )
+        )
+
+    async def amodel_call(session, sem, messages, gen_kwargs=None, **_):
+        return model.parse_generations(model_call(messages, gen_kwargs=gen_kwargs))
+
+    with (
+        patch.object(model, "model_call", side_effect=model_call),
+        patch.object(model, "amodel_call", side_effect=amodel_call),
+        patch.object(model, "_replays_inline", return_value=False),
+    ):
+        model.generate_until(requests)
+    second = [p for p in sent if p.get("continue_final_message")]
+    assert sorted(p["temperature"] for p in second) == [0.0, 0.2]
