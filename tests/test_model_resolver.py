@@ -139,3 +139,65 @@ def test_task_override_can_select_provider_scope(monkeypatch):
         )
         == f"CSCS-Inference/{MODEL}"
     )
+
+
+def test_discovery_matches_launched_model_with_run_id_suffix():
+    hosted = (
+        "CSCS-Inference/swiss-ai/Apertus-v1.5-8B",
+        "ymetz/cais/HarmBench-Llama-2-13b-cls-0123456789ab",
+    )
+
+    assert (
+        model_resolver._select_hosted_model(
+            "cais/HarmBench-Llama-2-13b-cls",
+            "ymetz/cais/HarmBench-Llama-2-13b-cls",
+            hosted,
+        )
+        == "ymetz/cais/HarmBench-Llama-2-13b-cls-0123456789ab"
+    )
+
+
+def test_launched_model_match_ignores_other_models_and_ambiguity():
+    base = "cais/HarmBench-Llama-2-13b-cls"
+    preferred = f"ymetz/{base}"
+    other = (
+        "ymetz/cais/HarmBench-Llama-2-13b-cls-extra",
+        "ymetz/other/model-0123456789ab",
+    )
+    two = (f"ymetz/{base}-0123456789ab", f"zed/{base}-ba9876543210")
+
+    assert model_resolver._select_hosted_model(base, preferred, other) == preferred
+    assert model_resolver._select_hosted_model(base, preferred, two) == preferred
+
+
+INFERENCE_API_BASE = "https://api.inference.cscs.ch/v1"
+
+
+def test_inference_endpoint_resolves_its_unscoped_model():
+    with patch(
+        "lm_eval.api.model_resolver._hosted_model_ids",
+        return_value=("google/gemma-4-31B-it", "swiss-ai/Apertus-v1.5-8B"),
+    ):
+        resolved = resolve_judge_model(
+            "google/gemma-4-31B-it", api_base=INFERENCE_API_BASE
+        )
+
+    assert resolved == "google/gemma-4-31B-it"
+
+
+def test_judge_api_base_env_replaces_the_default(monkeypatch):
+    default = CSCS_API_BASE
+    monkeypatch.delenv("JUDGE_API_BASE", raising=False)
+    assert model_resolver.judge_api_base(default) == default
+    monkeypatch.setenv("JUDGE_API_BASE", INFERENCE_API_BASE + "/")
+    assert model_resolver.judge_api_base(default) == INFERENCE_API_BASE
+
+
+def test_judge_api_key_prefers_the_judges_own_key(monkeypatch):
+    from lm_eval.api.model_resolver import judge_api_key
+
+    monkeypatch.setenv("CSCS_SERVING_API", "model-key")
+    monkeypatch.delenv("JUDGE_API_KEY", raising=False)
+    assert judge_api_key() == "model-key"
+    monkeypatch.setenv("JUDGE_API_KEY", "judge-key")
+    assert judge_api_key() == "judge-key"

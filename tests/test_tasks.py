@@ -1,9 +1,12 @@
+import json
 import os
+import warnings
 from itertools import islice
 from typing import cast
 
 import datasets
 import pytest
+from huggingface_hub.errors import GatedRepoError
 
 from lm_eval.api.task import ConfigurableTask
 from lm_eval.tasks import TaskManager
@@ -13,7 +16,22 @@ from .utils import new_tasks
 
 datasets.config.HF_DATASETS_TRUST_REMOTE_CODE = True
 os.environ["TOKENIZERS_PARALLELISM"] = "false"
+
+
 # Default Task
+class _ChatMessages(str):
+    """What a chat-completions model's apply_chat_template returns (cf. JsonChatStr):
+    the messages as JSON, readable through ``.prompt``."""
+
+    @property
+    def prompt(self) -> str:
+        return str(self)
+
+
+def _chat_model_template(messages, add_generation_prompt=True, **kwargs):
+    return _ChatMessages(json.dumps(messages))
+
+
 TASKS = ["arc_easy"]
 
 
@@ -39,8 +57,15 @@ def task_class(
 
         task_manager = TaskManager()
 
-    res = task_manager.load(task_names)
-    res = res["tasks"]
+    res = {}
+    for name in task_names:
+        try:
+            res.update(task_manager.load([name])["tasks"])
+        except (datasets.exceptions.DatasetNotFoundError, GatedRepoError) as error:
+            # CI has no token with access to gated datasets; any other missing dataset fails.
+            if "gated" not in str(error).lower():
+                raise
+            warnings.warn(f"{name} not tested: {error}", stacklevel=2)
 
     return cast("list[ConfigurableTask]", res.values())
 
@@ -141,8 +166,22 @@ class BaseTasks:
         # system prompt would otherwise become a plain-text prefix — so the
         # rollout driver (and thus request-building) enforces it.
         apply_chat_template = task_class.OUTPUT_TYPE == "multi_turn_generate"
+        chat_template = None
+        metadata = task_class.config.metadata or {}
+        if metadata.get("requires_chat_model") or metadata.get(
+            "requires_chat_template"
+        ):
+            # Tasks that only work with a chat-completions model (e.g. tools sent in
+            # the request) get its template: the messages themselves, not text.
+            # Tasks that render their prompt through a chat template take the same
+            # stand-in (it accepts template kwargs such as tools).
+            apply_chat_template, chat_template = True, _chat_model_template
         task_class.build_all_requests(
-            rank=1, limit=limit, world_size=1, apply_chat_template=apply_chat_template
+            rank=1,
+            limit=limit,
+            world_size=1,
+            apply_chat_template=apply_chat_template,
+            chat_template=chat_template,
         )
         assert task_class.instances is not None
 

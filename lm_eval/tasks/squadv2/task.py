@@ -55,7 +55,16 @@ class SQuAD2(ConfigurableTask):
     DATASET_NAME = None
 
     def __init__(self, config=None):
-        super().__init__(config={"metadata": {"version": self.VERSION}})
+        # The splits and the decontamination query the methods below give, as config values.
+        super().__init__(
+            config={
+                "metadata": {"version": self.VERSION},
+                "training_split": "train",
+                "validation_split": "validation",
+                "should_decontaminate": True,
+                "doc_to_decontamination_query": "{{context}}",
+            }
+        )
 
     # HF changed squad on us so we have to make sure we aren't running the old one
     assert version.parse(datasets.__version__) >= version.parse("1.11.0"), (

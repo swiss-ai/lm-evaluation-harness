@@ -1,6 +1,7 @@
 import abc
 import asyncio
 import copy
+import hashlib
 import itertools
 import json
 import logging
@@ -33,6 +34,7 @@ from lm_eval import utils
 from lm_eval.api.instance import Instance
 from lm_eval.api.model import TemplateLM
 from lm_eval.api.rate_limiter import get_rate_limiter
+from lm_eval.models.streaming import StreamAssembler
 from lm_eval.models.utils import (
     Collator,
     attach_length_info,
@@ -64,9 +66,71 @@ class Generation(str):
     ``finish_reason`` is the OpenAI-style value ("stop", "length", ...) or None when
     the response didn't carry one. Behaves as a plain ``str`` everywhere else; read
     back in generate_until as the per-response ``generation_truncated`` flag.
+    ``generation_info`` holds backend-specific per-response metadata that
+    generate_until merges last into the response's ``length_info``.
     """
 
     finish_reason: str | None = None
+    generation_info: dict | None = None
+
+
+# the message fields chat templates read an assistant turn's reasoning from
+_REASONING_KEYS = ("reasoning_content", "reasoning", "thinking")
+_REASONING_PROBE = "lm_eval_reasoning_probe"
+
+
+class PrefixedPrompt(str):
+    """A rendered chat prompt whose last turn is a task ``gen_prefix`` the model continues.
+
+    Behaves as the plain full prompt. ``head`` is the prompt without the prefix,
+    ending in the generation prompt. With a thinking model the prefix belongs after
+    the closed reasoning, not before it, so ``generate_until`` sends ``head`` first
+    and then ``after_think(reasoning)``: ``before`` + the reasoning + ``after``,
+    which ends in the open prefix.
+
+    ``markers`` is set when ``before`` and ``after`` come from the template writing
+    the reasoning itself: (its opening, what it writes before the close token, the
+    close token), which are then taken off the generated reasoning.
+
+    Holds strings only: requests are pickled into the request cache.
+    """
+
+    head: str
+    before: str
+    after: str
+    markers: tuple[str, str, str] | None
+
+    def __new__(
+        cls,
+        full: str,
+        head: str,
+        before: str,
+        after: str,
+        markers: tuple[str, str, str] | None = None,
+    ):
+        obj = super().__new__(cls, full)
+        obj.head = head
+        obj.before = before
+        obj.after = after
+        obj.markers = markers
+        return obj
+
+    def __getnewargs__(self):
+        return str(self), self.head, self.before, self.after, self.markers
+
+    def upfront(self) -> str:
+        """The prompt with the prefix before any reasoning (nothing was reasoned)."""
+        return str(self)
+
+    def after_think(self, reasoning: str) -> str:
+        """The second prompt, for ``reasoning`` as generated, up to and including
+        its close token."""
+        if self.markers is not None:
+            opening, before_close, close = self.markers
+            reasoning = reasoning.removesuffix(close).strip()
+            reasoning = reasoning.removeprefix(opening).removesuffix(before_close)
+            reasoning = reasoning.strip()
+        return self.before + reasoning + self.after
 
 
 def parse_finish_reasons(outputs: Any) -> list[str | None]:
@@ -93,7 +157,7 @@ def with_finish_reasons(texts: list[str], outputs: Any) -> list[str]:
         return texts
     tagged = []
     for text, reason in zip(texts, reasons):
-        gen = Generation(text)
+        gen = text if isinstance(text, Generation) else Generation(text)
         gen.finish_reason = reason
         tagged.append(gen)
     return tagged
@@ -109,6 +173,50 @@ def truncation_info(text: Any) -> dict:
 
 
 eval_logger = logging.getLogger(__name__)
+
+
+def _live_prompts(model: Any, messages: list, count: int) -> list[str]:
+    """The prompt text of each request in a batch, for the live view: a chat as
+    "role: text" lines, a string as it is, token ids decoded."""
+    if not messages:
+        return []
+    if isinstance(messages[0], JsonChatStr):
+        chat = json.loads(messages[0].prompt)
+        return [
+            "\n".join(
+                f"{m.get('role', '?')}: {m['content'] if isinstance(m.get('content'), str) else json.dumps(m.get('content'))}"
+                for m in chat
+            )
+        ]
+    if isinstance(messages[0], str):
+        return [str(m) for m in messages]
+    if (
+        isinstance(messages[0], list)
+        and messages[0]
+        and isinstance(messages[0][0], int)
+    ):
+        return list(model.decode_batch(messages))
+    return []
+
+
+def _live_details(outputs: Any) -> tuple[str, int | None, int | None]:
+    """(reasoning text, output tokens, reasoning tokens) of one API response, as far
+    as the server reported them."""
+    if isinstance(outputs, list):
+        outputs = outputs[0] if outputs else {}
+    if not isinstance(outputs, dict):
+        return "", None, None
+    choice = (outputs.get("choices") or [{}])[0] or {}
+    message = choice.get("message") or {}
+    reasoning = message.get("reasoning_content") or message.get("reasoning") or ""
+    usage = outputs.get("usage") or {}
+    details = usage.get("completion_tokens_details") or {}
+    return (
+        reasoning if isinstance(reasoning, str) else "",
+        usage.get("completion_tokens"),
+        details.get("reasoning_tokens"),
+    )
+
 
 LogLikelihoodInputs = tuple[tuple[str, str], list[int], list[int]]
 
@@ -152,11 +260,68 @@ def _special_tokens(tokenizer) -> set[str]:
 
 
 # utility class to keep track of json encoded chats
+def _describe_error(e: BaseException) -> str:
+    """``repr(e)`` without the request's headers.
+
+    aiohttp's ``ClientResponseError`` repr includes its ``request_info``, headers
+    among them: the ``Authorization`` bearer token would land in the logs.
+    """
+    request_info = getattr(e, "request_info", None)
+    if request_info is None:
+        return repr(e)
+    return (
+        f"{type(e).__name__}(status={getattr(e, 'status', None)}, "
+        f"message={getattr(e, 'message', '')!r}, url={request_info.real_url})"
+    )
+
+
 class JsonChatStr(NamedTuple):
     prompt: str
 
     def encode(self, encoding):
         return self.prompt.encode(encoding)
+
+
+class PrefixedChat(JsonChatStr):
+    """A chat request whose last message is a task ``gen_prefix`` the model continues.
+
+    Behaves as the plain full request (its ``prompt`` holds all the messages). With a
+    thinking model the prefix belongs after the closed reasoning, so ``generate_until``
+    sends ``head`` (the messages without the prefix) first and then
+    ``after_think(reasoning)``: the messages with the reasoning and the prefix as one
+    assistant message, which the server continues. The reasoning travels in that
+    message's ``reasoning`` field, or with ``inline`` in its text.
+
+    Holds strings only: requests are pickled into the request cache.
+    """
+
+    head: JsonChatStr
+    markers: tuple[str, str]
+    inline: bool = False
+
+    def __new__(cls, prompt: str, head: str, markers: tuple[str, str]):
+        obj = super().__new__(cls, prompt)
+        obj.head = JsonChatStr(head)
+        obj.markers = tuple(markers)
+        return obj
+
+    def __getnewargs__(self):
+        return self.prompt, self.head.prompt, self.markers
+
+    def upfront(self) -> JsonChatStr:
+        """The request with the prefix before any reasoning (nothing was reasoned)."""
+        return JsonChatStr(self.prompt)
+
+    def after_think(self, reasoning: str) -> JsonChatStr:
+        """The second request, for ``reasoning`` as generated: the text the server's
+        reasoning parser took out of the answer, between the think tokens."""
+        start, close = self.markers
+        *earlier, prefix = json.loads(self.prompt)
+        if self.inline:
+            prefix["content"] = reasoning + prefix["content"]
+        else:
+            prefix["reasoning"] = reasoning.removesuffix(close).removeprefix(start)
+        return JsonChatStr(json.dumps([*earlier, prefix], ensure_ascii=False))
 
 
 def create_image_prompt(
@@ -202,7 +367,30 @@ def create_image_prompt(
     return chat
 
 
+def request_key(instance: Instance) -> tuple:
+    """A request's identity for seeding: task, document and request index (the
+    turn in multi-turn rollouts)."""
+    return instance.task_name, instance.doc_id, instance.idx
+
+
+def rollout_seed(seed: int, repeat_index: int, key: tuple = ()) -> int:
+    """The seed of one sampled request: a hash of the base seed, the request's
+    identity and its repeat index, in the non-negative 31-bit range.
+
+    A seeded vLLM request draws its sampling noise from its seed alone, so
+    requests sharing a seed lean the same way wherever an early token decides
+    the outcome (refuse or comply, short or long answer). Seeds per document
+    and repeat keep the samples independent and reproducible.
+    """
+    data = json.dumps([seed, *key, repeat_index], default=str, separators=(",", ":"))
+    return int.from_bytes(hashlib.sha256(data.encode()).digest()[:4], "big") >> 1
+
+
 class TemplateAPI(TemplateLM):
+    repeat_seed_support = "provider-dependent"
+    supports_repeat_scoring = True
+    cache_generation = True
+
     MULTIMODAL = True
 
     def __init__(
@@ -227,7 +415,17 @@ class TemplateAPI(TemplateLM):
         batch_size: str | int = 1,
         seed: int = 1234,
         max_length: int | None = 2048,
+        # lower each generation request's max_tokens to what the server's context
+        # (max_length) leaves after the prompt; off: the request is sent as it is
+        clamp_gen_toks: bool = False,
         add_bos_token: bool = False,
+        # The server is told not to add special tokens (add_special_tokens=false, for APIs
+        # that tokenize text prompts themselves), so the BOS the model gets is exactly the
+        # one in the text sent: written here, once. A tokenizer that adds BOS itself then
+        # counts as add_bos_token=True, and a BOS the chat template already wrote is kept
+        # as the only one. Without it the server's tokenizer adds its own BOS next to
+        # whatever the client wrote: two after a template that starts with <s>.
+        bos_by_client: bool = False,
         custom_prefix_token_id: int | None = None,
         # send the requests as tokens or strings
         tokenized_requests: bool = True,
@@ -238,8 +436,13 @@ class TemplateAPI(TemplateLM):
         ca_cert_path: str | None = None,
         auth_token: str | None = None,
         eos_string: str | None = None,
-        # timeout in seconds
+        # timeout in seconds; with `stream`, the longest silence allowed, not the
+        # longest request
         timeout: int = 300,
+        # Receive generations as a stream (OpenAI-style APIs), so that a proxy does
+        # not drop a long generation as a dead connection. The server's reasoning and tool
+        # parsers may behave differently when streaming.
+        stream: bool = False,
         header: dict[str, str] | None = None,
         max_images: int = 1,
         # extra keyword arguments for the chat template, e.g. {"reasoning_effort": "high"};
@@ -258,6 +461,13 @@ class TemplateAPI(TemplateLM):
         autodetect_think_tokens: bool = False,
         # force the thinking metrics on/off; None = on iff a close token is known
         track_thinking_metrics: bool | None = None,
+        # With a reasoning close known, a task's gen_prefix (e.g. "The best answer is")
+        # is placed after the closed reasoning (a second request) instead of before it,
+        # where it would stop the model thinking. Needs the chat template rendered
+        # client-side; False restores the prefix-first behaviour.
+        after_think_prefix: bool = True,
+        # token budget of that second request (the answer after the reasoning)
+        after_think_max_gen_toks: int = 4096,
         **kwargs,
     ) -> None:
         super().__init__()
@@ -293,6 +503,10 @@ class TemplateAPI(TemplateLM):
         # max_length - 1 as we always have 1 token for generation
         eval_logger.info(f"Using max length {max_length} - 1")
         self.max_length = max_length - 1
+        self.clamp_gen_toks = bool(clamp_gen_toks)
+        self._context_limit = max_length
+        self._n_clamped = 0
+        self._clamp_count_failed = False
         if int(num_concurrent) <= 1:
             eval_logger.info(
                 "Concurrent requests are disabled. To enable concurrent requests, set `num_concurrent` > 1."
@@ -311,6 +525,7 @@ class TemplateAPI(TemplateLM):
             None if tokenizer_backend in ("None", "none") else tokenizer_backend
         )
         self.add_bos_token = add_bos_token
+        self.bos_by_client = bool(bos_by_client)
         self.custom_prefix_token_id = custom_prefix_token_id
         self.tokenized_requests = tokenized_requests
         self.max_retries = int(max_retries)
@@ -319,7 +534,10 @@ class TemplateAPI(TemplateLM):
         self.auth_token = auth_token
         self._eos_string = eos_string
         self.timeout = int(timeout)
+        self.stream = bool(stream)
         self.max_images = int(max_images)
+        self.after_think_prefix = bool(after_think_prefix)
+        self.after_think_max_gen_toks = int(after_think_max_gen_toks)
         self.chat_template_args = dict(chat_template_args or {})
         if enable_thinking is not None:
             self.chat_template_args["enable_thinking"] = enable_thinking
@@ -385,6 +603,14 @@ class TemplateAPI(TemplateLM):
         hf_tokenizer = (
             self.tokenizer if self.tokenizer_backend == "huggingface" else None
         )
+        if (
+            self.bos_by_client
+            and hf_tokenizer is not None
+            and not self.add_bos_token
+            and self._tokenizer_adds_bos
+        ):
+            # the server no longer adds the BOS this tokenizer would have added
+            self.add_bos_token = True
         self.think_start_token, self.think_end_token = resolve_think_tokens(
             getattr(hf_tokenizer, "chat_template", None),
             autodetect_think_tokens,
@@ -439,6 +665,7 @@ class TemplateAPI(TemplateLM):
                 # assuming decoding is lossless. However, this is only for loglikelihood requests
                 # as we need to compute the context length. For generations, we don't need to tokenize.
                 messages = self.decode_batch(messages)
+            messages = [self._without_server_bos(m) for m in messages]
             if self._batch_size <= 1:
                 # if batch is 1 return str
                 return messages[0]
@@ -502,13 +729,14 @@ class TemplateAPI(TemplateLM):
             )
         # Past this point the server renders the template, so the arguments would be
         # dropped silently; refuse instead of scoring a different prompt than asked for.
-        if self.chat_template_args:
+        if self.chat_template_args or kwargs:
             raise ValueError(
-                "chat_template_args (including enable_thinking) need the chat template "
-                "rendered client-side with a Hugging Face tokenizer, e.g. local-completions "
-                "with tokenizer_backend=huggingface. Here the server renders it (a "
+                "chat_template_args (including enable_thinking) and task template "
+                "arguments (e.g. tools) need the chat template rendered client-side with "
+                "a Hugging Face tokenizer, e.g. local-completions with "
+                "tokenizer_backend=huggingface. Here the server renders it (a "
                 "chat-completions model, or no local tokenizer), so they can't be applied: "
-                f"{sorted(self.chat_template_args)}"
+                f"{sorted({**self.chat_template_args, **kwargs})}"
             )
         if self.tokenizer_backend == "remote" and self.tokenized_requests:
             return chat_history
@@ -572,15 +800,36 @@ class TemplateAPI(TemplateLM):
         if self.tokenizer_backend is None:
             return [string]
         elif self.tokenizer_backend == "huggingface":
+            bos_text = getattr(self.tokenizer, "bos_token", None)
+            if (
+                bos_text
+                and not isinstance(string, str)
+                and any(s.startswith(bos_text) for s in string)
+            ):
+                # each prompt says for itself whether its template wrote the BOS
+                return [
+                    self.tok_encode(
+                        s, left_truncate_len, add_special_tokens, truncation
+                    )
+                    for s in string
+                ]
             # by default for CausalLM - false or self.add_bos_token is set
             if not add_special_tokens:
                 add_special_tokens = False or self.add_bos_token
+            if bos_text and isinstance(string, str) and string.startswith(bos_text):
+                # written by the chat template: the tokenizer must not add another
+                add_special_tokens = False
             encoding: list[list[int]] | list[int] = self.tokenizer(
                 string,
                 add_special_tokens=add_special_tokens,
                 truncation=truncation,
                 return_attention_mask=False,
             ).input_ids
+            if add_special_tokens and self.add_bos_token:
+                if isinstance(string, str):
+                    encoding = self._with_bos_ids(encoding)
+                else:
+                    encoding = [self._with_bos_ids(enc) for enc in encoding]
 
             # left-truncate the encoded context to be at most `left_truncate_len` tokens long
             if left_truncate_len:
@@ -610,6 +859,59 @@ class TemplateAPI(TemplateLM):
                 encoding = self.tokenizer.encode_batch(string)
             return encoding
 
+    def _with_bos_ids(self, ids: list[int]) -> list[int]:
+        """``ids`` with the BOS token in front, as ``add_bos_token`` asks.
+
+        Some tokenizers define a BOS token but never add it, whatever
+        ``add_special_tokens`` says (Gemma 4: ``add_bos_token`` unset in its
+        tokenizer_config, unlike Gemma 3's ``true``), so asking the tokenizer is
+        not enough. Already there (the tokenizer added it, or a chat template
+        wrote it): unchanged, never doubled."""
+        bos = getattr(self.tokenizer, "bos_token_id", None)
+        if bos is None or (ids and ids[0] == bos):
+            return ids
+        return [bos, *ids]
+
+    @cached_property
+    def _tokenizer_adds_bos(self) -> bool:
+        """Whether the tokenizer puts BOS in front by itself (add_special_tokens).
+        The server tokenizes text prompts with the same tokenizer, so for these it
+        adds BOS on its own and nothing may be prepended to text."""
+        bos = getattr(self.tokenizer, "bos_token_id", None)
+        if bos is None:
+            return False
+        ids = self.tokenizer("a", add_special_tokens=True).input_ids
+        return bool(ids) and ids[0] == bos
+
+    def _with_bos_text(self, prompt):
+        """A plain-text prompt with the BOS token's text in front, for prompts sent
+        as text (``tokenized_requests=False``), which the server tokenizes itself
+        -- it reads the BOS text back as the BOS token. Only for tokenizers that
+        never add BOS themselves (the server's copy then wouldn't either); others
+        are unchanged. Chat-completions messages (JsonChatStr) are left to the
+        server's template."""
+        bos = getattr(self.tokenizer, "bos_token", None)
+        if (
+            not bos
+            or not isinstance(prompt, str)
+            or prompt.startswith(bos)
+            or (self._tokenizer_adds_bos and not self.bos_by_client)
+        ):
+            return prompt
+        return bos + prompt
+
+    def _without_server_bos(self, text: str) -> str:
+        """``text`` as it is sent for the server to tokenize: when the server's
+        tokenizer adds a BOS itself, without the one written (by the chat template,
+        or decoded from ids). Only that one, so the model gets as many tokens as were
+        counted here. With bos_by_client the server adds none: the text keeps it."""
+        if self.bos_by_client or self.tokenizer_backend != "huggingface":
+            return text
+        bos = getattr(self.tokenizer, "bos_token", None)
+        if not bos or not self._tokenizer_adds_bos:
+            return text
+        return text.removeprefix(bos)
+
     def decode_batch(self, tokens: list[list[int]]) -> list[str]:
         if self.tokenizer_backend == "huggingface":
             return self.tokenizer.batch_decode(tokens)
@@ -617,6 +919,238 @@ class TemplateAPI(TemplateLM):
             return self.tokenizer.decode_batch(tokens)
         elif self.tokenizer_backend == "remote":
             return self.tokenizer.batch_decode(tokens)
+
+    def _streams(self, payload: dict) -> bool:
+        """Whether to stream this request to the model's endpoint: generations only,
+        not loglikelihoods (``echo``), which generate a single token, and not requests
+        for ``logprobs``, whose pieces the reassembly does not join."""
+        logprobs = payload.get("logprobs")  # completions: 0 still asks for them
+        wants_logprobs = logprobs is not None and logprobs is not False
+        return self.stream and not payload.get("echo") and not wants_logprobs
+
+    def _post(self, payload: dict, url: str | None = None) -> dict:
+        """POST one payload (to the model's endpoint unless ``url`` is given) and
+        return the decoded JSON response."""
+        if self._rate_limiter is not None:
+            self._rate_limiter.acquire()
+        streams = url is None and self._streams(payload)
+        if streams:
+            payload = {
+                **payload,
+                "stream": True,
+                "stream_options": {"include_usage": True},
+            }
+        response = requests.post(
+            url or self.base_url,
+            json=payload,
+            headers=self.header,
+            verify=self.verify_certificate,
+            timeout=self.timeout,
+            **({"stream": True} if streams else {}),
+        )
+        if not response.ok:
+            eval_logger.warning(
+                f"API request failed with error message: {response.text}. Retrying..."
+            )
+        response.raise_for_status()
+        if streams and "text/event-stream" in response.headers.get("content-type", ""):
+            assembler = StreamAssembler()
+            with response:
+                for data in response.iter_content(chunk_size=None):
+                    assembler.feed(data)
+            return assembler.result()
+        return response.json()
+
+    async def _apost(self, session: ClientSession, payload: dict) -> dict:
+        """Async counterpart of ``_post``; raising lets the caller retry."""
+        if self._rate_limiter is not None:
+            await self._rate_limiter.acquire_async()
+        options = {}
+        if self._streams(payload):
+            payload = {
+                **payload,
+                "stream": True,
+                "stream_options": {"include_usage": True},
+            }
+            # the session's timeout bounds the whole request: bound the silence instead
+            options["timeout"] = ClientTimeout(
+                total=None, sock_connect=self.timeout, sock_read=self.timeout
+            )
+        async with session.post(
+            self.base_url,
+            json=payload,
+            headers=self.header,
+            **options,
+        ) as response:
+            if not response.ok:
+                error_text = await response.text()
+                eval_logger.warning(
+                    f"API request failed! Status code: {response.status}, "
+                    f"Response text: {error_text}. Retrying..."
+                )
+            response.raise_for_status()
+            if options and response.content_type == "text/event-stream":
+                assembler = StreamAssembler()
+                async for data in response.content.iter_any():
+                    assembler.feed(data)
+                return assembler.result()
+            return await response.json()
+
+    def _send(self, payload: dict) -> dict:
+        """Response for one request payload. Subclasses may issue several requests
+        per generation and return one combined response."""
+        return self._post(payload)
+
+    async def _asend(self, session: ClientSession, payload: dict) -> dict:
+        """Async counterpart of ``_send``."""
+        return await self._apost(session, payload)
+
+    # Tokens the server's template adds around each tool definition, on top of the
+    # tool's JSON text (the client can't render a template that has none).
+    _TOOL_WRAPPER_TOKENS = 4
+
+    def _tools_token_count(self, tools) -> int:
+        """Tokens the tool definitions add to a prompt: the JSON text of each tool plus
+        a margin for the server's formatting. Tasks pass tools as a JSON string."""
+        if isinstance(tools, str):
+            tools = json.loads(tools)
+        if not tools:
+            return 0
+        text = json.dumps(tools, ensure_ascii=False)
+        return len(
+            self.tokenizer.encode(text, add_special_tokens=False)
+        ) + self._TOOL_WRAPPER_TOKENS * len(tools)
+
+    def _prompt_token_count(self, message, tools=None) -> int | None:
+        """The prompt's token count by the client tokenizer; None if it can't tell
+        (only the huggingface tokenizer is counted with). `tools` are the request's
+        tool definitions: the server adds them to the prompt, so they count too."""
+        tok = self.tokenizer
+        if self.tokenizer_backend != "huggingface" or tok is None:
+            return None
+        try:
+            used = self._message_token_count(message)
+            if used is None:
+                return None
+            return used + self._tools_token_count(tools)
+        except Exception as e:  # noqa: BLE001 - a failed count must not fail the request
+            if not self._clamp_count_failed:
+                self._clamp_count_failed = True
+                eval_logger.warning(
+                    f"clamp_gen_toks: could not count a prompt ({e!r}); "
+                    "such requests are sent unclamped."
+                )
+        return None
+
+    # Margin left after the counted prompt (special tokens, the generation prompt).
+    _CLAMP_SLACK_TOKENS = 64
+
+    # Tokens the server adds around each tool call (its header and the matching
+    # result header both carry the name, plus counters), on top of the call's name
+    # and arguments. Measured as ~14 on the Apertus 2 format; counted generously.
+    _TOOL_CALL_FRAMING_TOKENS = 24
+
+    def _chat_message_tokens(self, message: dict) -> int:
+        """A chat message's tokens without a template: what the server renders from
+        it (content, reasoning, each tool call's name and arguments) plus a margin
+        for the role framing."""
+        tok = self.tokenizer
+
+        def count(text) -> int:
+            if not text:
+                return 0
+            if not isinstance(text, str):
+                text = json.dumps(text, ensure_ascii=False)
+            return len(tok.encode(text, add_special_tokens=False))
+
+        reasoning = message.get("reasoning") or message.get("reasoning_content")
+        tokens = 8 + count(message.get("content")) + count(reasoning)
+        for call in message.get("tool_calls") or []:
+            function = call.get("function") or {}
+            tokens += (
+                count(function.get("name"))
+                + count(function.get("arguments"))
+                + self._TOOL_CALL_FRAMING_TOKENS
+            )
+        return tokens
+
+    def _message_token_count(self, message) -> int | None:
+        tok = self.tokenizer
+        if isinstance(message, list) and message and isinstance(message[0], dict):
+            # A chat message list: render it with the model's template, as the
+            # server does, then count the text. Without a template, or when it
+            # cannot render the history (some refuse tool calls), count what the
+            # messages carry.
+            if getattr(tok, "chat_template", None):
+                try:
+                    # the server hands a message's `reasoning` to its template,
+                    # which may read it as `reasoning_content`
+                    message = tok.apply_chat_template(
+                        [
+                            {**m, "reasoning_content": m["reasoning"]}
+                            if m.get("reasoning")
+                            else m
+                            for m in message
+                        ],
+                        add_generation_prompt=True,
+                        tokenize=False,
+                    )
+                except Exception:  # noqa: BLE001 - fall back to the estimate
+                    return sum(self._chat_message_tokens(m) for m in message)
+            else:
+                return sum(self._chat_message_tokens(m) for m in message)
+        if isinstance(message, str):
+            return len(tok.encode(message, add_special_tokens=False))
+        if isinstance(message, list) and message and isinstance(message[0], str):
+            return max(len(tok.encode(m, add_special_tokens=False)) for m in message)
+        # token ids (tokenized_requests): one prompt, or a batch of them
+        if isinstance(message, list) and message and isinstance(message[0], int):
+            return len(message)
+        if isinstance(message, list) and message and isinstance(message[0], list):
+            return max(len(ids) for ids in message)
+        return None
+
+    def _clamp_gen_toks(self, message, gen_kwargs: dict | None, generate: bool) -> None:
+        """With clamp_gen_toks, lower the request's token budget to what the context
+        (max_length) leaves after the prompt, so a long prompt gets a shorter answer
+        instead of the server's 400 "maximum context length". Short prompts keep the
+        full budget. Without a token count the request is left as it is."""
+        if not (self.clamp_gen_toks and generate and gen_kwargs is not None):
+            return
+        used = self._prompt_token_count(message, gen_kwargs.get("tools"))
+        if used is None:
+            return
+        key = "max_tokens" if gen_kwargs.get("max_tokens") else "max_gen_toks"
+        budget = int(gen_kwargs.get(key) or self._max_gen_toks)
+        # slack for tokens the client count misses (special tokens, template wrapper);
+        # token ids reach the model as they are
+        ids = (
+            isinstance(message, list) and message and isinstance(message[0], list | int)
+        )
+        room = self._context_limit - used - (0 if ids else self._CLAMP_SLACK_TOKENS)
+        if budget <= room:
+            return
+        if room < 1:
+            # The prompt alone fills the context: sending 1 token would score a
+            # silent non-answer, so leave the request to the server's clear 400.
+            fate = (
+                "not sent, answers empty"
+                if getattr(self, "skip_overlong_prompts", False)
+                else "sent unclamped"
+            )
+            eval_logger.warning(
+                f"clamp_gen_toks: a prompt of ~{used} tokens leaves no room in the "
+                f"context of {self._context_limit}; {fate}."
+            )
+            return
+        self._n_clamped += 1
+        if self._n_clamped <= 3 or self._n_clamped % 100 == 0:
+            eval_logger.warning(
+                f"clamp_gen_toks: prompt of ~{used} tokens leaves {room} of "
+                f"the requested {budget} (context {self._context_limit}); "
+                f"{self._n_clamped} requests clamped so far."
+            )
+        gen_kwargs[key] = room
 
     def model_call(
         self,
@@ -628,34 +1162,58 @@ class TemplateAPI(TemplateLM):
     ) -> dict | None:
         # !!! Copy: shared dict for each request, need new object !!!
         gen_kwargs = copy.deepcopy(gen_kwargs)
+        seed = self._request_seed(gen_kwargs, generate)
+        message = self.create_message(messages)
+        self._clamp_gen_toks(message, gen_kwargs, generate)
         try:
-            if self._rate_limiter is not None:
-                self._rate_limiter.acquire()
-            response = requests.post(
-                self.base_url,
-                json=self._create_payload(
-                    self.create_message(messages),
+            return self._send(
+                self._create_payload(
+                    message,
                     generate=generate,
                     gen_kwargs=gen_kwargs,
-                    seed=self._seed,
+                    seed=seed,
                     eos=self.eos_string,
                     **kwargs,
-                ),
-                headers=self.header,
-                verify=self.verify_certificate,
-                timeout=self.timeout,
-            )
-            if not response.ok:
-                eval_logger.warning(
-                    f"API request failed with error message: {response.text}. Retrying..."
                 )
-            response.raise_for_status()
-            return response.json()
+            )
         except RetryError:
             eval_logger.error(
                 "API request failed after multiple retries. Please check the API status."
             )
             return None
+
+    def _record_live_view(
+        self, messages: list, answers: list, outputs: Any, payload: Any = None
+    ) -> None:
+        """Hand the finished generation(s) to the live view (loggers/live_view.py),
+        which does nothing unless it is switched on."""
+        if not os.environ.get(
+            "LM_EVAL_LIVE_VIEW"
+        ):  # loggers.live_view.ENV, imported lazily
+            return
+        try:
+            from lm_eval.loggers import live_view
+
+            prompts = _live_prompts(self, messages, len(answers))
+            reasoning, output_tokens, reasoning_tokens = _live_details(outputs)
+            # The request body sent (one per call; a batch shares it) and, for a single
+            # generation, the response it got.
+            request = payload if isinstance(payload, dict) else None
+            response = outputs[0] if isinstance(outputs, list) and outputs else outputs
+            if len(answers) != 1 or not isinstance(response, dict):
+                response = None
+            for index, answer in enumerate(answers):
+                live_view.record(
+                    prompts[index] if index < len(prompts) else "",
+                    str(answer),
+                    reasoning if len(answers) == 1 else "",
+                    output_tokens if len(answers) == 1 else None,
+                    reasoning_tokens if len(answers) == 1 else None,
+                    request,
+                    response,
+                )
+        except Exception as exc:  # noqa: BLE001 - never disturb the evaluation
+            eval_logger.debug("live view not recorded: %s", exc)
 
     async def amodel_call(
         self,
@@ -671,33 +1229,21 @@ class TemplateAPI(TemplateLM):
     ) -> list[str] | list[tuple[float, bool]] | None:
         # !!! Copy: shared dict for each request, need new object !!!
         gen_kwargs = copy.deepcopy(gen_kwargs)
+        seed = self._request_seed(gen_kwargs, generate)
+        message = self.create_message(messages)
+        self._clamp_gen_toks(message, gen_kwargs, generate)
         payload = self._create_payload(
-            self.create_message(messages),
+            message,
             generate=generate,
             gen_kwargs=gen_kwargs,
-            seed=self._seed,
+            seed=seed,
             **kwargs,
         )
         cache_method = "generate_until" if generate else "loglikelihood"
         acquired = await sem.acquire()
         outputs = None
         try:
-            if self._rate_limiter is not None:
-                await self._rate_limiter.acquire_async()
-            async with session.post(
-                self.base_url,
-                json=payload,
-                headers=self.header,
-            ) as response:
-                if not response.ok:
-                    error_text = await response.text()
-                    eval_logger.warning(
-                        f"API request failed! Status code: {response.status}, "
-                        f"Response text: {error_text}. Retrying..."
-                    )
-                # raising exception will retry the request
-                response.raise_for_status()
-                outputs = await response.json()
+            outputs = await self._asend(session, payload)
             tmp_answers = (
                 self.parse_generations(
                     outputs=outputs,
@@ -722,6 +1268,7 @@ class TemplateAPI(TemplateLM):
                     answers.append(a)
             if generate:
                 answers = with_finish_reasons(answers, outputs)
+                self._record_live_view(messages, answers, outputs, payload)
 
             # A thinking generation is cached once stripped (generate_until).
             if cache_keys and not (generate and self.think_end_token):
@@ -731,7 +1278,7 @@ class TemplateAPI(TemplateLM):
         # If the retries also fail
         except BaseException as e:
             eval_logger.error(
-                f"Exception:{e!r}, {locals().get('outputs', '(no outputs)')}, retrying."
+                f"Exception:{_describe_error(e)}, {locals().get('outputs', '(no outputs)')}, retrying."
             )
             raise
         finally:
@@ -768,8 +1315,12 @@ class TemplateAPI(TemplateLM):
         *,
         generate: bool = True,
         ctxlens: list[int] | None = None,
+        request_seeds: list[int | None] | None = None,
         **kwargs,
     ) -> list[list[str]] | list[list[tuple[float, bool]]]:
+        # Distinct seeds require individual HTTP payloads, not batched prompts.
+        batch_size = 1 if request_seeds is not None else self._batch_size
+
         ctxlens = ctxlens or [None] * len(requests)
         conn = TCPConnector(limit=self._concurrent, ssl=self.verify_certificate)
         sem = asyncio.Semaphore(self._concurrent)
@@ -792,11 +1343,22 @@ class TemplateAPI(TemplateLM):
             )(self.amodel_call)
             # Create tasks for each batch of request
             tasks = []
-            for message, cache_key, ctxlen in zip(
-                chunks(requests, n=self._batch_size),
-                chunks(cache_keys, n=self._batch_size),
-                chunks(ctxlens, n=self._batch_size),
+            for i, (message, cache_key, ctxlen) in enumerate(
+                zip(
+                    chunks(requests, n=batch_size),
+                    chunks(cache_keys, n=batch_size),
+                    chunks(ctxlens, n=batch_size),
+                )
             ):
+                task_kwargs = kwargs
+                if request_seeds is not None:
+                    task_kwargs = {
+                        **kwargs,
+                        "gen_kwargs": {
+                            **kwargs["gen_kwargs"],
+                            "seed": request_seeds[i],
+                        },
+                    }
                 task = asyncio.create_task(
                     retry_(
                         session=session,
@@ -805,7 +1367,7 @@ class TemplateAPI(TemplateLM):
                         cache_keys=cache_key,
                         generate=generate,
                         ctxlens=ctxlen,
-                        **kwargs,
+                        **task_kwargs,
                     )
                 )
                 size = len(message)
@@ -886,6 +1448,10 @@ class TemplateAPI(TemplateLM):
 
         return re_ord.get_original(res)
 
+    def _after_reasoning(self, text: str, until) -> str:
+        """The answer in a generation of a run with a reasoning close."""
+        return postprocess_generated_text(text, until, self.think_end_token)
+
     def _sent_gen_kwargs(self, gen_kwargs: dict) -> dict:
         """The generation kwargs sent to the server. With a reasoning close known, the
         task's stop sequences stay behind: they often occur inside the reasoning (e.g.
@@ -896,9 +1462,177 @@ class TemplateAPI(TemplateLM):
             gen_kwargs["until"] = []
         return gen_kwargs
 
+    def _request_seed(self, gen_kwargs: dict | None, generate: bool) -> int | None:
+        """A task's seed (derived per request) replaces the model seed; None sends none."""
+        return (
+            gen_kwargs.pop("seed", self._seed)
+            if generate and gen_kwargs
+            else self._seed
+        )
+
+    def _rollout_seed(self, seed: int, instance: Instance) -> int:
+        return rollout_seed(seed, instance.repeat_index or 0, request_key(instance))
+
+    def _prefixed_prompt(self, chat_history, render, full):
+        """``full`` as a PrefixedPrompt when its last turn is a gen_prefix to move
+        after the reasoning; otherwise ``full`` itself. ``render(messages,
+        add_generation_prompt)`` renders with the model's template, continuing the
+        final message when no generation prompt is asked for."""
+        if not (
+            self.after_think_prefix
+            and self.think_end_token
+            and chat_history
+            and chat_history[-1].get("role") == "assistant"
+            and isinstance(chat_history[-1].get("content"), str)
+            and chat_history[-1]["content"]
+        ):
+            return full
+        prefix = chat_history[-1]["content"]
+        head = render(chat_history[:-1], add_generation_prompt=True)
+        held = self._template_after_think(chat_history, render, head, full)
+        if held is not None:
+            return held
+        # The template writes the prefix straight after the assistant header, so it can
+        # follow the reasoning as it is. The generation prompt may add to that header
+        # (DeepSeek-R1 opens the think block there): the first reply continues it.
+        if full.endswith(prefix) and head.startswith(full.removesuffix(prefix)):
+            return PrefixedPrompt(full, head, head, prefix)
+        eval_logger.warning(
+            "after_think_prefix: the template neither writes a message's reasoning "
+            "before the prefix nor writes the prefix straight after the assistant "
+            "header; sending it before the reasoning as before."
+        )
+        return full
+
+    def _template_after_think(self, chat_history, render, head, full):
+        """``full`` as a PrefixedPrompt for a template that writes an assistant
+        message's reasoning itself, else None. Found by rendering the final message
+        with a probe as its reasoning: the probe's text must follow ``head``, and
+        the configured close token must stand between it and the prefix."""
+        *earlier, last = chat_history
+        turn = {**last, **dict.fromkeys(_REASONING_KEYS, _REASONING_PROBE)}
+        probe = render([*earlier, turn], add_generation_prompt=False)
+        if not probe.startswith(head) or probe.count(_REASONING_PROBE) != 1:
+            return None
+        before, after = probe.split(_REASONING_PROBE)
+        close = self.think_end_token
+        if close not in after or last["content"].strip() not in after:
+            return None
+        # what the template writes itself around the reasoning, which the generated
+        # text carries too
+        markers = (before[len(head) :].strip(), after[: after.index(close)].strip())
+        return PrefixedPrompt(full, head, before, after, (*markers, close))
+
+    def _continuation_text(self, text: str) -> str:
+        """The continuation of a gen_prefix as the server returned it."""
+        return text
+
+    def _continue_after_think(self, texts, prefixed, gen_kwargs_list):
+        """Second pass for requests whose gen_prefix was held back: continue each from
+        its reasoning followed by the prefix and return ``reasoning + continuation``
+        (the prefix itself is not part of a generation, as when it is sent up front).
+        A generation that never closed its reasoning keeps its text: nothing to
+        continue from."""
+        todo = []
+        for i, (text, held) in enumerate(zip(texts, prefixed, strict=True)):
+            if held is None:
+                continue
+            text = str(text)
+            if self.think_end_token in text:
+                reasoning = text[
+                    : text.index(self.think_end_token) + len(self.think_end_token)
+                ]
+            elif getattr(texts[i], "finish_reason", None) == "length":
+                continue
+            else:
+                reasoning = ""  # answered without reasoning: the prefix goes up front
+            todo.append((i, reasoning, held))
+        if not todo:
+            return texts
+        groups: dict[str, list] = {}
+        for i, reasoning, held in todo:
+            kw = {k: v for k, v in gen_kwargs_list[i].items() if k != "seed"}
+            kw["max_gen_toks"] = self.after_think_max_gen_toks
+            groups.setdefault(json.dumps(kw, sort_keys=True, default=str), []).append(
+                (i, reasoning, held, kw)
+            )
+        texts = list(texts)
+        for members in groups.values():
+            kw = members[0][3]
+            contexts = []
+            for _, reasoning, held, _ in members:
+                # without reasoning, the prompt with the prefix up front
+                context = held.after_think(reasoning) if reasoning else held.upfront()
+                if (
+                    not self.tokenized_requests
+                    and self.add_bos_token
+                    and self.tokenizer_backend == "huggingface"
+                ):
+                    context = self._with_bos_text(context)
+                contexts.append(context)
+            if self.tokenized_requests:
+                # as the first request: sent as text, the server's tokenizer would add
+                # a BOS next to the template's. Not truncated, so that a long reasoning
+                # never costs the question: the server refuses what does not fit.
+                contexts = self.tok_encode(
+                    contexts, add_special_tokens=self.add_bos_token
+                )
+            # as the first request's: the model's unless the task set one (None: none)
+            seeds = [gen_kwargs_list[i].get("seed", self._seed) for i, *_ in members]
+            sent = self._sent_gen_kwargs(kw)
+            if self._concurrent <= 1:
+                answers = []
+                for ctx, seed in zip(contexts, seeds, strict=True):
+                    outputs = retry(
+                        stop=stop_after_attempt(self.max_retries),
+                        wait=wait_exponential(multiplier=0.5, min=1, max=10),
+                        reraise=True,
+                    )(self.model_call)(
+                        messages=[ctx],
+                        generate=True,
+                        gen_kwargs={**sent, "seed": seed},
+                    )
+                    generated = self.parse_generations(outputs=outputs)
+                    answers.extend(with_finish_reasons(generated, outputs))
+            else:
+                results = asyncio.run(
+                    self.get_batched_requests(
+                        contexts,
+                        cache_keys=[None] * len(contexts),
+                        generate=True,
+                        # one seed for all travels here, differing ones per request
+                        gen_kwargs={**sent, "seed": seeds[0]},
+                        request_seeds=seeds if len(set(seeds)) > 1 else None,
+                    )
+                )
+                answers = list(itertools.chain.from_iterable(results))
+            for (i, reasoning, _, _), answer in zip(members, answers, strict=True):
+                merged = Generation(
+                    reasoning
+                    + ("" if answer is None else self._continuation_text(str(answer)))
+                )
+                merged.finish_reason = getattr(answer, "finish_reason", None)
+                # either request's flags (a second one too long to send is empty)
+                flags = [
+                    getattr(part, "generation_info", None) or {}
+                    for part in (texts[i], answer)
+                ]
+                merged.generation_info = {
+                    key: max(flag.get(key, 0) for flag in flags)
+                    for key in flags[0] | flags[1]
+                } or None
+                texts[i] = merged
+        return texts
+
     def generate_until(
         self, requests: list[Instance], disable_tqdm: bool = False
     ) -> list[str]:
+        """Generate completions; a sampled request's seed is derived from its
+        document, request index and repeat index (`rollout_seed`).
+
+        A task-level seed replaces the model seed as the base; seed=None leaves
+        seeding to the server. Seeds are set before batching, so retries keep them.
+        """
         res = []
         instances = requests
 
@@ -929,19 +1663,53 @@ class TemplateAPI(TemplateLM):
             )
         else:
             requests, all_gen_kwargs = zip(*(req.args for req in requests))
+
+        # A gen_prefix held back until the reasoning is closed: send the prompt without it.
+        prefixed = [
+            r if isinstance(r, (PrefixedPrompt, PrefixedChat)) else None
+            for r in requests
+        ]
+        if any(p is not None for p in prefixed):
+            requests = tuple(
+                r.head if p is not None else r
+                for r, p in zip(requests, prefixed, strict=True)
+            )
+
+        seeded_gen_kwargs = []
+        for instance, gen_kwargs in zip(instances, all_gen_kwargs, strict=True):
+            seed = gen_kwargs.get("seed", self._seed)
+            # Greedy requests keep their seed: a derived one would only split batches.
+            if seed is not None and float(gen_kwargs.get("temperature") or 0) > 0:
+                seed = self._rollout_seed(seed, instance)
+                gen_kwargs = {**gen_kwargs, "seed": seed}
+            seeded_gen_kwargs.append(gen_kwargs)
+        all_gen_kwargs = seeded_gen_kwargs
+        # per request, in request order: the loops below rebind all_gen_kwargs to a chunk's
+        request_gen_kwargs = seeded_gen_kwargs
+
         if self.tokenized_requests:
             encodings_list = self.tok_encode(
                 requests, add_special_tokens=self.add_bos_token
             )
         else:
+            if self.add_bos_token and self.tokenizer_backend == "huggingface":
+                requests = tuple(self._with_bos_text(r) for r in requests)
             encodings_list = [None] * len(requests)
-        requests = [
+        request_args = [
             (a, b, c) for a, b, c in zip(requests, all_gen_kwargs, encodings_list)
         ]
 
         re_ord = Collator(
-            requests,
+            request_args,
             sort_fn=_collate_gen,
+            # A batched HTTP call carries one seed, so sync runs group by the full
+            # kwargs (sampled requests go one per call). Concurrent runs send each
+            # request's seed on its own, so requests differing only in seed share a group.
+            group_fn=lambda req: (
+                {k: v for k, v in req[1].items() if k != "seed"}
+                if self._concurrent > 1
+                else req[1]
+            ),
             group_by="gen_kwargs",
         )
         chunked = re_ord.get_batched(
@@ -995,8 +1763,12 @@ class TemplateAPI(TemplateLM):
                         )
                         # Patch "None" answer with consistent value (async and sync calls)
                         res.append(Generation(LMEVAL_MODEL_NONE_ANSWER_PLACEHOLDER))
-                    else:
-                        res.append(Generation(generated_text))
+                    else:  # an existing Generation keeps its generation_info
+                        res.append(
+                            generated_text
+                            if isinstance(generated_text, Generation)
+                            else Generation(generated_text)
+                        )
                     res[-1].finish_reason = reason
 
                     # partial caching only for successful generations; a thinking
@@ -1031,13 +1803,15 @@ class TemplateAPI(TemplateLM):
                         )
 
                 req = encodings_list if self.tokenized_requests else contexts
+                seeds = [kw.get("seed") for kw in all_gen_kwargs]
                 results = itertools.chain.from_iterable(
                     asyncio.run(
                         self.get_batched_requests(
                             req,
-                            cache_keys=[(ctx, all_gen_kwargs[0]) for ctx in contexts],
+                            cache_keys=list(zip(contexts, all_gen_kwargs, strict=True)),
                             generate=True,
                             gen_kwargs=self._sent_gen_kwargs(all_gen_kwargs[0]),
+                            request_seeds=seeds if len(set(seeds)) > 1 else None,
                         )
                     )
                 )
@@ -1045,6 +1819,8 @@ class TemplateAPI(TemplateLM):
                 res.extend(results)
 
         res = re_ord.get_original(res)
+        if any(p is not None for p in prefixed):
+            res = self._continue_after_think(res, prefixed, request_gen_kwargs)
         # Per-response length and thinking-format info on the raw generation, as on
         # vllm/sglang (thinking_* only with a close token known).
         hf_tokenizer = (
@@ -1062,15 +1838,14 @@ class TemplateAPI(TemplateLM):
                     track_thinking_metrics=self.track_thinking_metrics,
                 )
                 | truncation_info(text)
+                | (getattr(text, "generation_info", None) or {})
                 for text in res
             ],
         )
         if self.think_end_token:
             # Strip the reasoning, then apply the task stops held back from the server.
             res = [
-                postprocess_generated_text(
-                    text, instance.args[1].get("until"), self.think_end_token
-                )
+                self._after_reasoning(text, instance.args[1].get("until"))
                 for text, instance in zip(res, instances, strict=True)
             ]
             for text, instance in zip(res, instances, strict=True):
@@ -1082,14 +1857,29 @@ class TemplateAPI(TemplateLM):
     def loglikelihood_rolling(
         self, requests: list[Instance], disable_tqdm: bool = False
     ) -> list[float]:
-        loglikelihoods = []
+        all_windows = []
+        window_counts = []
 
+        # Flatten the windows of all documents, so we can evaluate all documents in parallel
         for (string,) in tqdm([req.args for req in requests], disable=disable_tqdm):
+            token_list = self.tok_encode(string)
+            # The first window is conditioned on prefix_token_id (the BOS token when
+            # there is one). The BOS add_bos_token put in front would then be a
+            # second one, scored as its own first token (BOS given BOS): drop it.
+            # A tokenizer that adds BOS itself keeps its previous behaviour, unless
+            # bos_by_client promises the model a single one.
+            if (
+                self.add_bos_token
+                and (not self._tokenizer_adds_bos or self.bos_by_client)
+                and token_list
+                and token_list[0] == self.prefix_token_id
+            ):
+                token_list = token_list[1:]
             rolling_token_windows = list(
                 map(
                     utils.make_disjoint_window,
                     utils.get_rolling_token_windows(
-                        token_list=self.tok_encode(string),
+                        token_list=token_list,
                         prefix_token=self.prefix_token_id,
                         # max_seq_len - (1 for context)
                         max_seq_len=self.max_length - 1,
@@ -1100,16 +1890,25 @@ class TemplateAPI(TemplateLM):
 
             # TODO: Right now, we pass single EOT token to the Encoder and the full context to the decoder, in seq2seq case
             rolling_token_windows = [(None,) + x for x in rolling_token_windows]
+            all_windows.extend(rolling_token_windows)
 
-            string_nll = self._loglikelihood_tokens(
-                rolling_token_windows,
-                disable_tqdm=True,
+            window_counts.append(len(rolling_token_windows))
+
+        # Compute the loglikelihoods for all windows in parallel, then sum the scores for each document
+        window_scores = (
+            self._loglikelihood_tokens(all_windows, disable_tqdm=disable_tqdm)
+            if all_windows
+            else []
+        )
+
+        loglikelihoods = []
+        offset = 0
+        for request, window_count in zip(requests, window_counts, strict=True):
+            (string,) = request.args
+            string_nll = sum(
+                score for score, _ in window_scores[offset : offset + window_count]
             )
-
-            # discard is_greedy
-            string_nll = [x[0] for x in string_nll]
-
-            string_nll = sum(string_nll)
+            offset += window_count  # Go to the next document's windows
             loglikelihoods.append(string_nll)
 
             # cache this loglikelihood_rolling request
