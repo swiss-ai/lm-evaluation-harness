@@ -658,6 +658,7 @@ class TemplateAPI(TemplateLM):
                 # assuming decoding is lossless. However, this is only for loglikelihood requests
                 # as we need to compute the context length. For generations, we don't need to tokenize.
                 messages = self.decode_batch(messages)
+            messages = [self._without_server_bos(m) for m in messages]
             if self._batch_size <= 1:
                 # if batch is 1 return str
                 return messages[0]
@@ -792,16 +793,23 @@ class TemplateAPI(TemplateLM):
         if self.tokenizer_backend is None:
             return [string]
         elif self.tokenizer_backend == "huggingface":
+            bos_text = getattr(self.tokenizer, "bos_token", None)
+            if (
+                bos_text
+                and not isinstance(string, str)
+                and any(s.startswith(bos_text) for s in string)
+            ):
+                # each prompt says for itself whether its template wrote the BOS
+                return [
+                    self.tok_encode(
+                        s, left_truncate_len, add_special_tokens, truncation
+                    )
+                    for s in string
+                ]
             # by default for CausalLM - false or self.add_bos_token is set
             if not add_special_tokens:
                 add_special_tokens = False or self.add_bos_token
-            bos_text = getattr(self.tokenizer, "bos_token", None)
-            if (
-                self.bos_by_client
-                and isinstance(string, str)
-                and bos_text
-                and string.startswith(bos_text)
-            ):
+            if bos_text and isinstance(string, str) and string.startswith(bos_text):
                 # written by the chat template: the tokenizer must not add another
                 add_special_tokens = False
             encoding: list[list[int]] | list[int] = self.tokenizer(
@@ -884,6 +892,18 @@ class TemplateAPI(TemplateLM):
         ):
             return prompt
         return bos + prompt
+
+    def _without_server_bos(self, text: str) -> str:
+        """``text`` as it is sent for the server to tokenize: when the server's
+        tokenizer adds a BOS itself, without the one written (by the chat template,
+        or decoded from ids). Only that one, so the model gets as many tokens as were
+        counted here. With bos_by_client the server adds none: the text keeps it."""
+        if self.bos_by_client or self.tokenizer_backend != "huggingface":
+            return text
+        bos = getattr(self.tokenizer, "bos_token", None)
+        if not bos or not self._tokenizer_adds_bos:
+            return text
+        return text.removeprefix(bos)
 
     def decode_batch(self, tokens: list[list[int]]) -> list[str]:
         if self.tokenizer_backend == "huggingface":
@@ -1037,6 +1057,11 @@ class TemplateAPI(TemplateLM):
             return len(tok.encode(message, add_special_tokens=False))
         if isinstance(message, list) and message and isinstance(message[0], str):
             return max(len(tok.encode(m, add_special_tokens=False)) for m in message)
+        # token ids (tokenized_requests): one prompt, or a batch of them
+        if isinstance(message, list) and message and isinstance(message[0], int):
+            return len(message)
+        if isinstance(message, list) and message and isinstance(message[0], list):
+            return max(len(ids) for ids in message)
         return None
 
     def _clamp_gen_toks(self, message, gen_kwargs: dict | None, generate: bool) -> None:
@@ -1051,8 +1076,12 @@ class TemplateAPI(TemplateLM):
             return
         key = "max_tokens" if gen_kwargs.get("max_tokens") else "max_gen_toks"
         budget = int(gen_kwargs.get(key) or self._max_gen_toks)
-        # slack for tokens the client count misses (special tokens, template wrapper)
-        room = self._context_limit - used - self._CLAMP_SLACK_TOKENS
+        # slack for tokens the client count misses (special tokens, template wrapper);
+        # token ids reach the model as they are
+        ids = (
+            isinstance(message, list) and message and isinstance(message[0], list | int)
+        )
+        room = self._context_limit - used - (0 if ids else self._CLAMP_SLACK_TOKENS)
         if budget <= room:
             return
         if room < 1:
@@ -1485,9 +1514,20 @@ class TemplateAPI(TemplateLM):
             for _, reasoning, held, _ in members:
                 # without reasoning, the prompt with the prefix up front
                 context = held.after_think(reasoning) if reasoning else held.upfront()
-                if self.add_bos_token and self.tokenizer_backend == "huggingface":
+                if (
+                    not self.tokenized_requests
+                    and self.add_bos_token
+                    and self.tokenizer_backend == "huggingface"
+                ):
                     context = self._with_bos_text(context)
                 contexts.append(context)
+            if self.tokenized_requests:
+                # as the first request: sent as text, the server's tokenizer would add
+                # a BOS next to the template's. Not truncated, so that a long reasoning
+                # never costs the question: the server refuses what does not fit.
+                contexts = self.tok_encode(
+                    contexts, add_special_tokens=self.add_bos_token
+                )
             # as the first request's: the model's unless the task set one (None: none)
             seeds = [gen_kwargs_list[i].get("seed", self._seed) for i, *_ in members]
             sent = self._sent_gen_kwargs(kw)
@@ -1775,13 +1815,13 @@ class TemplateAPI(TemplateLM):
         for (string,) in tqdm([req.args for req in requests], disable=disable_tqdm):
             token_list = self.tok_encode(string)
             # The first window is conditioned on prefix_token_id (the BOS token when
-            # there is one). The BOS put in front by _with_bos_ids would then be
-            # scored as its own first token (BOS given BOS): drop it again. Only
-            # where this class added it -- tokenizers that add BOS themselves keep
-            # their previous behaviour.
+            # there is one). The BOS add_bos_token put in front would then be a
+            # second one, scored as its own first token (BOS given BOS): drop it.
+            # A tokenizer that adds BOS itself keeps its previous behaviour, unless
+            # bos_by_client promises the model a single one.
             if (
                 self.add_bos_token
-                and not self._tokenizer_adds_bos
+                and (not self._tokenizer_adds_bos or self.bos_by_client)
                 and token_list
                 and token_list[0] == self.prefix_token_id
             ):
