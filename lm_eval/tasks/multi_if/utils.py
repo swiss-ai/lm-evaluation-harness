@@ -3,12 +3,7 @@ import json
 
 from datasets import Dataset
 
-from lm_eval.api.task import ConfigurableTask
 from lm_eval.tasks.multi_if import instructions_registry
-
-
-# Number of turns played by `multi-if-multiturn` (the dataset has up to 3).
-MAX_TURNS = 3
 
 
 @dataclasses.dataclass
@@ -115,87 +110,51 @@ def test_instruction_following_loose(
     )
 
 
-def _missing(value):
-    return value is None or value == "None" or len(str(value).strip()) == 0
-
-
 def process_docs(dataset):
     processed_dataset = []
     for doc in dataset:
-        prompts, instruction_ids, kwargs = [], [], []
-        for t in (1, 2, 3):
-            if _missing(doc[f"turn_{t}_prompt"]):
-                break
-            prompts.append(json.loads(doc[f"turn_{t}_prompt"])["content"])
-            instruction_ids.append(json.loads(doc[f"turn_{t}_instruction_id_list"]))
-            kwargs.append(doc[f"turn_{t}_kwargs"])  # raw JSON, decoded in _score
+        turn1 = json.loads(doc["turn_1_prompt"])
+        kwargs = json.loads(doc["turn_1_kwargs"])
+        json_kwargs = []
+        for kwarg in kwargs:
+            json_kwargs.append(json.loads(kwarg))
         processed_doc = {
             "key": doc["key"],
             "language": doc["language"],
-            "prompt": prompts[0],
-            "prompts": prompts,
-            "instruction_ids": instruction_ids,
-            "kwargs": kwargs,
+            "instruction_id_list": json.loads(doc["turn_1_instruction_id_list"]),
+            "prompt": turn1["content"],
+            "kwargs": json_kwargs,
         }
         processed_dataset.append(processed_doc)
     return Dataset.from_generator(lambda: (doc for doc in processed_dataset))
 
 
-def _score(doc, i, response):
+def process_results(doc, results):
     inp = InputExample(
         key=doc["key"],
-        instruction_id_list=doc["instruction_ids"][i],
-        prompt=doc["prompts"][i],
-        kwargs=[json.loads(k) for k in json.loads(doc["kwargs"][i])],
+        instruction_id_list=doc["instruction_id_list"],
+        prompt=doc["prompt"],
+        kwargs=doc["kwargs"],
     )
-    strict = test_instruction_following_strict(inp, response)
-    loose = test_instruction_following_loose(inp, response)
-    return {
-        "prompt_level_strict_acc": strict.follow_all_instructions,
-        "inst_level_strict_acc": strict.follow_instruction_list,
-        "prompt_level_loose_acc": loose.follow_all_instructions,
-        "inst_level_loose_acc": loose.follow_instruction_list,
+    response = results[0] or ""
+
+    out_strict = test_instruction_following_strict(inp, response)
+    out_loose = test_instruction_following_loose(inp, response)
+
+    scores = {
+        "prompt_level_strict_acc": out_strict.follow_all_instructions,
+        "inst_level_strict_acc": out_strict.follow_instruction_list,
+        "prompt_level_loose_acc": out_loose.follow_all_instructions,
+        "inst_level_loose_acc": out_loose.follow_instruction_list,
     }
-
-
-def _with_overall(scores, language, prefix=""):
     # `overall` carries the 4 raw scores; agg_overall averages them after
     # aggregation, as in the paper. `overall_<language>` is only emitted for
     # this doc's language, so it aggregates over that language only.
-    out = {f"{prefix}{name}": value for name, value in scores.items()}
-    out[f"{prefix}overall"] = scores
-    out[f"{prefix}overall_{language.lower()}"] = scores
-    return out
-
-
-def process_results(doc, results):
-    responses = results[0]
-    if responses is None or isinstance(responses, str):  # multi-if: one response
-        return _with_overall(_score(doc, 0, responses or ""), doc["language"])
-    # multi-if-multiturn: one response per played turn. A turn the rollout did
-    # not produce is scored as an empty reply, so it counts as a failure
-    # instead of dropping out of that turn's averages.
-    out = {}
-    for i in range(min(len(doc["prompts"]), MAX_TURNS)):
-        response = responses[i] if i < len(responses) else None
-        scores = _score(doc, i, response or "")
-        out |= _with_overall(scores, doc["language"], prefix=f"turn_{i + 1}_")
-    return out
-
-
-class MultiIFTask(ConfigurableTask):
-    def __init__(self, config=None):
-        # TaskConfig rejects the `class` key
-        config = {k: v for k, v in (config or {}).items() if k != "class"}
-        super().__init__(config=config)
-
-    def build_initial_messages(self, doc):
-        return []
-
-    def next_user_turn(self, doc, history, turn_idx):
-        if turn_idx < min(len(doc["prompts"]), MAX_TURNS):
-            return doc["prompts"][turn_idx]
-        return None
+    return {
+        **scores,
+        "overall": scores,
+        f"overall_{doc['language'].lower()}": scores,
+    }
 
 
 def agg_inst_level_acc(items):

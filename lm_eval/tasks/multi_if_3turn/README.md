@@ -20,6 +20,9 @@ which scores turn 1 only.
     prompt-level loose and instruction-level loose accuracy, pooled over all
     conversations that have turn N.
   - `overall` is the mean of the three turn scores.
+  - `turnN_prompt_level_strict_acc`, `turnN_inst_level_strict_acc`,
+    `turnN_prompt_level_loose_acc` and `turnN_inst_level_loose_acc` are the
+    four accuracies `turnN_overall` averages.
   - `turnN_overall_<language>` and `overall_<language>` are the same scores
     over one language's conversations, as upstream's per-language
     `turn_N_<language>_overall`. The languages are english, french, hindi,

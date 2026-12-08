@@ -32,6 +32,43 @@ metric_list:
   - metric: turn3_overall
     aggregation: !function utils.agg_turn_overall
     higher_is_better: true
+  # Per turn: the four accuracies that turnN_overall averages.
+  - metric: turn1_prompt_level_strict_acc
+    aggregation: !function utils.agg_prompt_level_strict_acc
+    higher_is_better: true
+  - metric: turn1_inst_level_strict_acc
+    aggregation: !function utils.agg_inst_level_strict_acc
+    higher_is_better: true
+  - metric: turn1_prompt_level_loose_acc
+    aggregation: !function utils.agg_prompt_level_loose_acc
+    higher_is_better: true
+  - metric: turn1_inst_level_loose_acc
+    aggregation: !function utils.agg_inst_level_loose_acc
+    higher_is_better: true
+  - metric: turn2_prompt_level_strict_acc
+    aggregation: !function utils.agg_prompt_level_strict_acc
+    higher_is_better: true
+  - metric: turn2_inst_level_strict_acc
+    aggregation: !function utils.agg_inst_level_strict_acc
+    higher_is_better: true
+  - metric: turn2_prompt_level_loose_acc
+    aggregation: !function utils.agg_prompt_level_loose_acc
+    higher_is_better: true
+  - metric: turn2_inst_level_loose_acc
+    aggregation: !function utils.agg_inst_level_loose_acc
+    higher_is_better: true
+  - metric: turn3_prompt_level_strict_acc
+    aggregation: !function utils.agg_prompt_level_strict_acc
+    higher_is_better: true
+  - metric: turn3_inst_level_strict_acc
+    aggregation: !function utils.agg_inst_level_strict_acc
+    higher_is_better: true
+  - metric: turn3_prompt_level_loose_acc
+    aggregation: !function utils.agg_prompt_level_loose_acc
+    higher_is_better: true
+  - metric: turn3_inst_level_loose_acc
+    aggregation: !function utils.agg_inst_level_loose_acc
+    higher_is_better: true
   # Per language: the same scores over that language's conversations.
   - metric: overall_english
     aggregation: !function utils.agg_overall
@@ -136,6 +173,18 @@ repeat_support:
   turn1_overall: native
   turn2_overall: native
   turn3_overall: native
+  turn1_prompt_level_strict_acc: native
+  turn1_inst_level_strict_acc: native
+  turn1_prompt_level_loose_acc: native
+  turn1_inst_level_loose_acc: native
+  turn2_prompt_level_strict_acc: native
+  turn2_inst_level_strict_acc: native
+  turn2_prompt_level_loose_acc: native
+  turn2_inst_level_loose_acc: native
+  turn3_prompt_level_strict_acc: native
+  turn3_inst_level_strict_acc: native
+  turn3_prompt_level_loose_acc: native
+  turn3_inst_level_loose_acc: native
   overall_english: native
   overall_french: native
   overall_hindi: native

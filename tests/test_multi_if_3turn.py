@@ -32,7 +32,13 @@ GOOD, BAD = "no commas here", "a, b"
 
 
 def _aggregate(results, metric):
-    agg = utils.agg_overall if metric.startswith("overall") else utils.agg_turn_overall
+    accuracy = metric.split("_", 1)[1]
+    if accuracy in utils.ACCURACIES:
+        agg = getattr(utils, f"agg_{accuracy}")
+    elif metric.startswith("overall"):
+        agg = utils.agg_overall
+    else:
+        agg = utils.agg_turn_overall
     return agg([r[metric] for r in results])
 
 
@@ -68,7 +74,7 @@ def test_per_language_skips_missing_third_turn():
 
 def test_every_doc_emits_every_metric():
     keys = set(utils.process_results(_doc("Russian"), [[GOOD, GOOD, GOOD]]))
-    assert len(keys) == 4 + 4 * len(utils.LANGUAGES)
+    assert len(keys) == 4 + 4 * len(utils.LANGUAGES) + 3 * len(utils.ACCURACIES)
     other = set(utils.process_results(_doc("Hindi"), [[GOOD, GOOD, GOOD]]))
     assert keys == other
 
@@ -83,3 +89,26 @@ def _check_config(config):
     declared = {m["metric"] for m in config["metric_list"]}
     assert declared == emitted
     assert set(config["repeat_support"]) == emitted
+
+
+def test_per_turn_accuracies():
+    # Turn 2 has two no-comma instructions; "a, b" fails both.
+    results = [
+        utils.process_results(_doc("English"), [[GOOD, BAD, GOOD]]),
+        utils.process_results(_doc("French", n_turns=2), [[BAD, GOOD]]),
+    ]
+    assert _aggregate(results, "turn1_prompt_level_strict_acc") == 0.5
+    assert _aggregate(results, "turn2_inst_level_loose_acc") == 0.5
+    # Only the 3-turn conversation has turn 3.
+    assert _aggregate(results, "turn3_prompt_level_strict_acc") == 1.0
+    assert _aggregate(results, "turn3_inst_level_strict_acc") == 1.0
+
+
+def test_turn_overall_is_mean_of_its_accuracies():
+    results = [
+        utils.process_results(_doc("English"), [[GOOD, BAD, GOOD]]),
+        utils.process_results(_doc("Hindi"), [[BAD, GOOD, BAD]]),
+    ]
+    for n in utils.TURNS:
+        parts = [_aggregate(results, f"turn{n}_{a}") for a in utils.ACCURACIES]
+        assert _aggregate(results, f"turn{n}_overall") == pytest.approx(sum(parts) / 4)
