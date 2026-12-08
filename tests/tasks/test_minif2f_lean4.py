@@ -9,6 +9,7 @@ import json
 import math
 import re
 import sys
+import time
 import types
 import urllib.error
 import urllib.request
@@ -212,6 +213,36 @@ def test_sorry_truncation_and_info_false_positive():
     # 3) Missing `env` in response: strict rejects it.
     missing_env = {"response": {"messages": []}}
     assert evaluate_kimina_response_strict(missing_env) == (False, "error")
+
+
+@pytest.mark.parametrize(
+    "generation",
+    [
+        "intro" + "\n" * 100_000 + "x",
+        "```lean4" + "\n" * 100_000 + "x",
+    ],
+    ids=["no_fence", "unclosed_fence"],
+)
+@pytest.mark.parametrize(
+    "clean",
+    [
+        verifier_mod.clean_formal_generation_legacy,
+        verifier_mod.clean_formal_generation_strict,
+    ],
+)
+def test_long_blank_runs_are_cleaned_in_linear_time(clean, generation):
+    # Quadratic matching takes several seconds or minutes on these.
+    start = time.perf_counter()
+    clean(generation)
+    assert time.perf_counter() - start < 1.0
+
+
+@pytest.mark.parametrize("char", ["!", "?"])
+def test_long_punctuation_runs_are_screened_in_linear_time(char):
+    # Quadratic matching takes several seconds on these.
+    start = time.perf_counter()
+    build_proof_strict(char * 40_000, "", "theorem t : True := by\n")
+    assert time.perf_counter() - start < 1.0
 
 
 class _FakeHTTPResponse:
