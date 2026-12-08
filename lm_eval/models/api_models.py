@@ -1489,12 +1489,15 @@ class TemplateAPI(TemplateLM):
         held = self._template_after_think(chat_history, render, head, full)
         if held is not None:
             return held
-        if full == head + prefix:
+        # The template writes the prefix straight after the assistant header, so it can
+        # follow the reasoning as it is. The generation prompt may add to that header
+        # (DeepSeek-R1 opens the think block there): the first reply continues it.
+        if full.endswith(prefix) and head.startswith(full.removesuffix(prefix)):
             return PrefixedPrompt(full, head, head, prefix)
         eval_logger.warning(
             "after_think_prefix: the template neither writes a message's reasoning "
-            "before the prefix nor renders the prefix as a plain suffix of the "
-            "prompt; sending it before the reasoning as before."
+            "before the prefix nor writes the prefix straight after the assistant "
+            "header; sending it before the reasoning as before."
         )
         return full
 
