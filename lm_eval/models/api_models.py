@@ -385,6 +385,92 @@ def rollout_seed(seed: int, repeat_index: int, key: tuple = ()) -> int:
     return int.from_bytes(hashlib.sha256(data.encode()).digest()[:4], "big") >> 1
 
 
+def _can_stream(payload: dict) -> bool:
+    """Generation requests stream; log-likelihood requests (echo / logprobs) need the
+    prompt's scores in one reply and are sent as they are."""
+    return not (payload.get("echo") or payload.get("logprobs"))
+
+
+async def _read_event_stream(response) -> dict:
+    """Read an OpenAI-style server-sent-event stream and return the reply a
+    non-streaming request would have returned (``choices`` with ``message`` or
+    ``text``, ``finish_reason`` and ``usage``). A stream that ends before every
+    choice has a ``finish_reason``, or that carries an error, raises so the request
+    is retried instead of scoring a cut-off reply."""
+    choices: dict[int, dict] = {}
+    usage = None
+    done = False
+    async for raw in response.content:
+        line = raw.decode("utf-8", errors="replace").strip()
+        if not line.startswith("data:"):
+            continue
+        data = line[5:].strip()
+        if data == "[DONE]":
+            done = True
+            break
+        event = json.loads(data)
+        if event.get("error"):
+            raise ConnectionError(f"error in the event stream: {event['error']}")
+        if event.get("usage"):
+            usage = event["usage"]
+        for choice in event.get("choices") or []:
+            acc = choices.setdefault(
+                choice.get("index", 0),
+                {"parts": {}, "tool_calls": {}, "finish_reason": None},
+            )
+            delta = choice.get("delta") or {}
+            for key in ("content", "reasoning", "reasoning_content"):
+                if delta.get(key):
+                    acc["parts"].setdefault(key, []).append(delta[key])
+            if choice.get("text"):
+                acc["parts"].setdefault("text", []).append(choice["text"])
+            for call in delta.get("tool_calls") or []:
+                slot = acc["tool_calls"].setdefault(
+                    call.get("index", 0),
+                    {"id": None, "type": "function", "name": "", "arguments": ""},
+                )
+                function = call.get("function") or {}
+                slot["id"] = call.get("id") or slot["id"]
+                slot["type"] = call.get("type") or slot["type"]
+                slot["name"] += function.get("name") or ""
+                slot["arguments"] += function.get("arguments") or ""
+            if choice.get("finish_reason"):
+                acc["finish_reason"] = choice["finish_reason"]
+    if (
+        not done
+        or not choices
+        or any(c["finish_reason"] is None for c in choices.values())
+    ):
+        raise ConnectionError("the event stream ended before the reply was complete")
+    out = []
+    for index in sorted(choices):
+        acc = choices[index]
+        parts = {k: "".join(v) for k, v in acc["parts"].items()}
+        item: dict = {"index": index, "finish_reason": acc["finish_reason"]}
+        if "text" in parts:
+            item["text"] = parts["text"]
+        else:
+            message = {"role": "assistant", "content": parts.get("content")}
+            for key in ("reasoning", "reasoning_content"):
+                if key in parts:
+                    message[key] = parts[key]
+            if acc["tool_calls"]:
+                message["tool_calls"] = [
+                    {
+                        "id": c["id"],
+                        "type": c["type"],
+                        "function": {"name": c["name"], "arguments": c["arguments"]},
+                    }
+                    for _, c in sorted(acc["tool_calls"].items())
+                ]
+            item["message"] = message
+        out.append(item)
+    reply: dict = {"choices": out}
+    if usage:
+        reply["usage"] = usage
+    return reply
+
+
 class TemplateAPI(TemplateLM):
     repeat_seed_support = "provider-dependent"
     supports_repeat_scoring = True
@@ -437,6 +523,11 @@ class TemplateAPI(TemplateLM):
         eos_string: str | None = None,
         # timeout in seconds
         timeout: int = 300,
+        # Send generation requests with "stream": true and rebuild the reply from the
+        # server-sent events. A non-streaming request sends nothing until the whole reply
+        # is done, so a proxy that waits at most N minutes for the first byte (OpenTela:
+        # 10) cuts off a long reply; a stream sends bytes from the first token on.
+        stream: bool = False,
         header: dict[str, str] | None = None,
         max_images: int = 1,
         # extra keyword arguments for the chat template, e.g. {"reasoning_effort": "high"};
@@ -528,6 +619,7 @@ class TemplateAPI(TemplateLM):
         self.auth_token = auth_token
         self._eos_string = eos_string
         self.timeout = int(timeout)
+        self.stream = bool(stream)
         self.max_images = int(max_images)
         self.after_think_prefix = bool(after_think_prefix)
         self.after_think_max_gen_toks = int(after_think_max_gen_toks)
@@ -916,6 +1008,13 @@ class TemplateAPI(TemplateLM):
         """Async counterpart of ``_post``; raising lets the caller retry."""
         if self._rate_limiter is not None:
             await self._rate_limiter.acquire_async()
+        stream = self.stream and _can_stream(payload)
+        if stream:
+            payload = {
+                **payload,
+                "stream": True,
+                "stream_options": {"include_usage": True},
+            }
         async with session.post(
             self.base_url,
             json=payload,
@@ -928,6 +1027,8 @@ class TemplateAPI(TemplateLM):
                     f"Response text: {error_text}. Retrying..."
                 )
             response.raise_for_status()
+            if stream:
+                return await _read_event_stream(response)
             return await response.json()
 
     def _send(self, payload: dict) -> dict:
