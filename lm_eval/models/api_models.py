@@ -922,8 +922,11 @@ class TemplateAPI(TemplateLM):
 
     def _streams(self, payload: dict) -> bool:
         """Whether to stream this request to the model's endpoint: generations only,
-        not loglikelihoods (``echo``), which generate a single token."""
-        return self.stream and not payload.get("echo")
+        not loglikelihoods (``echo``), which generate a single token, and not requests
+        for ``logprobs``, whose pieces the reassembly does not join."""
+        logprobs = payload.get("logprobs")  # completions: 0 still asks for them
+        wants_logprobs = logprobs is not None and logprobs is not False
+        return self.stream and not payload.get("echo") and not wants_logprobs
 
     def _post(self, payload: dict, url: str | None = None) -> dict:
         """POST one payload (to the model's endpoint unless ``url`` is given) and

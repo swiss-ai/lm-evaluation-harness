@@ -154,7 +154,11 @@ def test_generation_longer_than_timeout_succeeds(concurrent):
     assert seen[0]["stream"] is True
 
 
-def test_loglikelihood_and_default_are_not_streamed():
+def test_loglikelihood_logprobs_and_default_are_not_streamed():
     kwargs = {"model": "m", "tokenizer_backend": None}
     assert not LocalCompletionsAPI(**kwargs)._streams({})
-    assert not LocalCompletionsAPI(stream=True, **kwargs)._streams({"echo": True})
+    streaming = LocalCompletionsAPI(stream=True, **kwargs)
+    assert not streaming._streams({"echo": True})
+    assert not streaming._streams({"logprobs": True})
+    assert not streaming._streams({"logprobs": 0})
+    assert streaming._streams({"logprobs": False})
