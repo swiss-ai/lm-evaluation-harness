@@ -26,6 +26,33 @@ metric_list:
   - metric: inst_level_loose_acc
     aggregation: !function utils.agg_inst_level_acc
     higher_is_better: true
+  - metric: overall
+    aggregation: !function utils.agg_overall
+    higher_is_better: true
+  - metric: overall_english
+    aggregation: !function utils.agg_overall
+    higher_is_better: true
+  - metric: overall_french
+    aggregation: !function utils.agg_overall
+    higher_is_better: true
+  - metric: overall_hindi
+    aggregation: !function utils.agg_overall
+    higher_is_better: true
+  - metric: overall_portuguese
+    aggregation: !function utils.agg_overall
+    higher_is_better: true
+  - metric: overall_spanish
+    aggregation: !function utils.agg_overall
+    higher_is_better: true
+  - metric: overall_russian
+    aggregation: !function utils.agg_overall
+    higher_is_better: true
+  - metric: overall_italian
+    aggregation: !function utils.agg_overall
+    higher_is_better: true
+  - metric: overall_chinese
+    aggregation: !function utils.agg_overall
+    higher_is_better: true
 metadata:
   version: 1.0
 repeat_support:
@@ -33,3 +60,12 @@ repeat_support:
   inst_level_strict_acc: native
   prompt_level_loose_acc: binary
   inst_level_loose_acc: native
+  overall: native
+  overall_english: native
+  overall_french: native
+  overall_hindi: native
+  overall_portuguese: native
+  overall_spanish: native
+  overall_russian: native
+  overall_italian: native
+  overall_chinese: native

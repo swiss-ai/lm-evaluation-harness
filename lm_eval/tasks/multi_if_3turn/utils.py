@@ -9,6 +9,9 @@ have no turn 3) is not generated and not scored, as upstream skips it.
 Per turn, upstream's "overall" is the unweighted mean of four numbers pooled
 over the conversations that have that turn: prompt-level strict, instruction-
 level strict, prompt-level loose and instruction-level loose accuracy.
+Upstream also reports it per language: turnN_overall_<language> and
+overall_<language> are the same scores over that language's conversations.
+The four accuracies are reported per turn as well (turnN_<accuracy>).
 """
 
 from __future__ import annotations
@@ -17,13 +20,24 @@ import json
 import math
 
 from lm_eval.tasks.multi_if.utils import (
+    LANGUAGES,
     InputExample,
+    doc_language,
     test_instruction_following_loose,
     test_instruction_following_strict,
 )
 
 
 TURNS = (1, 2, 3)
+
+
+# Per-turn metric name -> (score field, pooled over instructions).
+ACCURACIES = {
+    "prompt_level_strict_acc": ("prompt_strict", False),
+    "inst_level_strict_acc": ("inst_strict", True),
+    "prompt_level_loose_acc": ("prompt_loose", False),
+    "inst_level_loose_acc": ("inst_loose", True),
+}
 
 
 def _missing(value) -> bool:
@@ -109,7 +123,19 @@ def process_results(doc, results):
         else:
             scores[n] = None
     out = {f"turn{n}_overall": scores[n] for n in TURNS}
+    for n in TURNS:
+        for metric in ACCURACIES:
+            out[f"turn{n}_{metric}"] = scores[n]
     out["overall"] = [scores[n] for n in TURNS]
+    # Every doc emits every language's metrics, None outside its own language,
+    # so each metric has one item per doc, as the turn metrics do; the
+    # aggregations skip the Nones.
+    language = doc_language(doc)
+    for lang in LANGUAGES:
+        own = lang == language
+        for n in TURNS:
+            out[f"turn{n}_overall_{lang}"] = scores[n] if own else None
+        out[f"overall_{lang}"] = [scores[n] if own else None for n in TURNS]
     return out
 
 
@@ -138,3 +164,31 @@ def agg_overall(items) -> float:
     per_turn = [_overall([item[n - 1] for item in items]) for n in TURNS]
     per_turn = [s for s in per_turn if not math.isnan(s)]
     return sum(per_turn) / len(per_turn) if per_turn else math.nan
+
+
+def _accuracy(items, metric) -> float:
+    """One of the four accuracies over the conversations that have the turn."""
+    field, per_instruction = ACCURACIES[metric]
+    items = [i for i in items if i is not None]
+    values = (
+        [x for i in items for x in i[field]]
+        if per_instruction
+        else [i[field] for i in items]
+    )
+    return sum(values) / len(values) if values else math.nan
+
+
+def agg_prompt_level_strict_acc(items) -> float:
+    return _accuracy(items, "prompt_level_strict_acc")
+
+
+def agg_inst_level_strict_acc(items) -> float:
+    return _accuracy(items, "inst_level_strict_acc")
+
+
+def agg_prompt_level_loose_acc(items) -> float:
+    return _accuracy(items, "prompt_level_loose_acc")
+
+
+def agg_inst_level_loose_acc(items) -> float:
+    return _accuracy(items, "inst_level_loose_acc")
