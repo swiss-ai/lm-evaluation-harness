@@ -1,6 +1,27 @@
 # Multi-IF Evaluation
 
-*Note: Current implementation only supports the single-turn multilingual instructions.*
+`multi-if` scores turn 1 of each conversation only. For all three turns, use
+`multi_if_3turn` (`lm_eval/tasks/multi_if_3turn`).
+
+### Metrics
+
+- `{prompt,inst}_level_{strict,loose}_acc`: the IFEval accuracies on turn 1.
+- `overall`: the paper's headline, the mean of those four accuracies, each
+  aggregated over all conversations first (`utils.agg_overall`). It pools all
+  languages, as the official scorer's `all_languages` does.
+- `overall_<language>`: the same score over one language's conversations
+  (english, french, hindi, portuguese, spanish, russian, italian, chinese). A
+  language with no conversations in the run reports NaN. A conversation in any
+  other language logs a warning and counts only in the pooled scores.
+
+### Scoring notes
+
+- **Empty-string kwargs.** Conversations `2215:14:zh` and `2616:4:zh` have
+  `keyword: ""` / `first_word: ""`. The checkers treat these as missing and
+  pick a random value, so those instructions are scored non-deterministically.
+- **Decoding differs from the paper.** `multi-if` decodes greedily with up to
+  1280 new tokens; the official setup uses temperature 0.6, top_p 0.9 and 1024
+  new tokens, as `multi_if_3turn` does.
 
 ### Paper
 

@@ -32,6 +32,140 @@ metric_list:
   - metric: turn3_overall
     aggregation: !function utils.agg_turn_overall
     higher_is_better: true
+  # Per turn: the four accuracies that turnN_overall averages.
+  - metric: turn1_prompt_level_strict_acc
+    aggregation: !function utils.agg_prompt_level_strict_acc
+    higher_is_better: true
+  - metric: turn1_inst_level_strict_acc
+    aggregation: !function utils.agg_inst_level_strict_acc
+    higher_is_better: true
+  - metric: turn1_prompt_level_loose_acc
+    aggregation: !function utils.agg_prompt_level_loose_acc
+    higher_is_better: true
+  - metric: turn1_inst_level_loose_acc
+    aggregation: !function utils.agg_inst_level_loose_acc
+    higher_is_better: true
+  - metric: turn2_prompt_level_strict_acc
+    aggregation: !function utils.agg_prompt_level_strict_acc
+    higher_is_better: true
+  - metric: turn2_inst_level_strict_acc
+    aggregation: !function utils.agg_inst_level_strict_acc
+    higher_is_better: true
+  - metric: turn2_prompt_level_loose_acc
+    aggregation: !function utils.agg_prompt_level_loose_acc
+    higher_is_better: true
+  - metric: turn2_inst_level_loose_acc
+    aggregation: !function utils.agg_inst_level_loose_acc
+    higher_is_better: true
+  - metric: turn3_prompt_level_strict_acc
+    aggregation: !function utils.agg_prompt_level_strict_acc
+    higher_is_better: true
+  - metric: turn3_inst_level_strict_acc
+    aggregation: !function utils.agg_inst_level_strict_acc
+    higher_is_better: true
+  - metric: turn3_prompt_level_loose_acc
+    aggregation: !function utils.agg_prompt_level_loose_acc
+    higher_is_better: true
+  - metric: turn3_inst_level_loose_acc
+    aggregation: !function utils.agg_inst_level_loose_acc
+    higher_is_better: true
+  # Per language: the same scores over that language's conversations.
+  - metric: overall_english
+    aggregation: !function utils.agg_overall
+    higher_is_better: true
+  - metric: overall_french
+    aggregation: !function utils.agg_overall
+    higher_is_better: true
+  - metric: overall_hindi
+    aggregation: !function utils.agg_overall
+    higher_is_better: true
+  - metric: overall_portuguese
+    aggregation: !function utils.agg_overall
+    higher_is_better: true
+  - metric: overall_spanish
+    aggregation: !function utils.agg_overall
+    higher_is_better: true
+  - metric: overall_russian
+    aggregation: !function utils.agg_overall
+    higher_is_better: true
+  - metric: overall_italian
+    aggregation: !function utils.agg_overall
+    higher_is_better: true
+  - metric: overall_chinese
+    aggregation: !function utils.agg_overall
+    higher_is_better: true
+  - metric: turn1_overall_english
+    aggregation: !function utils.agg_turn_overall
+    higher_is_better: true
+  - metric: turn1_overall_french
+    aggregation: !function utils.agg_turn_overall
+    higher_is_better: true
+  - metric: turn1_overall_hindi
+    aggregation: !function utils.agg_turn_overall
+    higher_is_better: true
+  - metric: turn1_overall_portuguese
+    aggregation: !function utils.agg_turn_overall
+    higher_is_better: true
+  - metric: turn1_overall_spanish
+    aggregation: !function utils.agg_turn_overall
+    higher_is_better: true
+  - metric: turn1_overall_russian
+    aggregation: !function utils.agg_turn_overall
+    higher_is_better: true
+  - metric: turn1_overall_italian
+    aggregation: !function utils.agg_turn_overall
+    higher_is_better: true
+  - metric: turn1_overall_chinese
+    aggregation: !function utils.agg_turn_overall
+    higher_is_better: true
+  - metric: turn2_overall_english
+    aggregation: !function utils.agg_turn_overall
+    higher_is_better: true
+  - metric: turn2_overall_french
+    aggregation: !function utils.agg_turn_overall
+    higher_is_better: true
+  - metric: turn2_overall_hindi
+    aggregation: !function utils.agg_turn_overall
+    higher_is_better: true
+  - metric: turn2_overall_portuguese
+    aggregation: !function utils.agg_turn_overall
+    higher_is_better: true
+  - metric: turn2_overall_spanish
+    aggregation: !function utils.agg_turn_overall
+    higher_is_better: true
+  - metric: turn2_overall_russian
+    aggregation: !function utils.agg_turn_overall
+    higher_is_better: true
+  - metric: turn2_overall_italian
+    aggregation: !function utils.agg_turn_overall
+    higher_is_better: true
+  - metric: turn2_overall_chinese
+    aggregation: !function utils.agg_turn_overall
+    higher_is_better: true
+  - metric: turn3_overall_english
+    aggregation: !function utils.agg_turn_overall
+    higher_is_better: true
+  - metric: turn3_overall_french
+    aggregation: !function utils.agg_turn_overall
+    higher_is_better: true
+  - metric: turn3_overall_hindi
+    aggregation: !function utils.agg_turn_overall
+    higher_is_better: true
+  - metric: turn3_overall_portuguese
+    aggregation: !function utils.agg_turn_overall
+    higher_is_better: true
+  - metric: turn3_overall_spanish
+    aggregation: !function utils.agg_turn_overall
+    higher_is_better: true
+  - metric: turn3_overall_russian
+    aggregation: !function utils.agg_turn_overall
+    higher_is_better: true
+  - metric: turn3_overall_italian
+    aggregation: !function utils.agg_turn_overall
+    higher_is_better: true
+  - metric: turn3_overall_chinese
+    aggregation: !function utils.agg_turn_overall
+    higher_is_better: true
 metadata:
   version: 1.0
 repeat_support:
@@ -39,3 +173,47 @@ repeat_support:
   turn1_overall: native
   turn2_overall: native
   turn3_overall: native
+  turn1_prompt_level_strict_acc: native
+  turn1_inst_level_strict_acc: native
+  turn1_prompt_level_loose_acc: native
+  turn1_inst_level_loose_acc: native
+  turn2_prompt_level_strict_acc: native
+  turn2_inst_level_strict_acc: native
+  turn2_prompt_level_loose_acc: native
+  turn2_inst_level_loose_acc: native
+  turn3_prompt_level_strict_acc: native
+  turn3_inst_level_strict_acc: native
+  turn3_prompt_level_loose_acc: native
+  turn3_inst_level_loose_acc: native
+  overall_english: native
+  overall_french: native
+  overall_hindi: native
+  overall_portuguese: native
+  overall_spanish: native
+  overall_russian: native
+  overall_italian: native
+  overall_chinese: native
+  turn1_overall_english: native
+  turn1_overall_french: native
+  turn1_overall_hindi: native
+  turn1_overall_portuguese: native
+  turn1_overall_spanish: native
+  turn1_overall_russian: native
+  turn1_overall_italian: native
+  turn1_overall_chinese: native
+  turn2_overall_english: native
+  turn2_overall_french: native
+  turn2_overall_hindi: native
+  turn2_overall_portuguese: native
+  turn2_overall_spanish: native
+  turn2_overall_russian: native
+  turn2_overall_italian: native
+  turn2_overall_chinese: native
+  turn3_overall_english: native
+  turn3_overall_french: native
+  turn3_overall_hindi: native
+  turn3_overall_portuguese: native
+  turn3_overall_spanish: native
+  turn3_overall_russian: native
+  turn3_overall_italian: native
+  turn3_overall_chinese: native
