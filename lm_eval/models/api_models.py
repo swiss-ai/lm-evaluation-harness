@@ -1488,7 +1488,8 @@ class TemplateAPI(TemplateLM):
                 if self.add_bos_token and self.tokenizer_backend == "huggingface":
                     context = self._with_bos_text(context)
                 contexts.append(context)
-            seeds = [gen_kwargs_list[i].get("seed") for i, *_ in members]
+            # as the first request's: the model's unless the task set one (None: none)
+            seeds = [gen_kwargs_list[i].get("seed", self._seed) for i, *_ in members]
             sent = self._sent_gen_kwargs(kw)
             if self._concurrent <= 1:
                 answers = []
@@ -1500,7 +1501,7 @@ class TemplateAPI(TemplateLM):
                     )(self.model_call)(
                         messages=[ctx],
                         generate=True,
-                        gen_kwargs={**sent, "seed": seed} if seed is not None else sent,
+                        gen_kwargs={**sent, "seed": seed},
                     )
                     generated = self.parse_generations(outputs=outputs)
                     answers.extend(with_finish_reasons(generated, outputs))
@@ -1510,7 +1511,8 @@ class TemplateAPI(TemplateLM):
                         contexts,
                         cache_keys=[None] * len(contexts),
                         generate=True,
-                        gen_kwargs=sent,
+                        # one seed for all travels here, differing ones per request
+                        gen_kwargs={**sent, "seed": seeds[0]},
                         request_seeds=seeds if len(set(seeds)) > 1 else None,
                     )
                 )
@@ -1593,6 +1595,8 @@ class TemplateAPI(TemplateLM):
                 gen_kwargs = {**gen_kwargs, "seed": seed}
             seeded_gen_kwargs.append(gen_kwargs)
         all_gen_kwargs = seeded_gen_kwargs
+        # per request, in request order: the loops below rebind all_gen_kwargs to a chunk's
+        request_gen_kwargs = seeded_gen_kwargs
 
         if self.tokenized_requests:
             encodings_list = self.tok_encode(
@@ -1727,7 +1731,7 @@ class TemplateAPI(TemplateLM):
 
         res = re_ord.get_original(res)
         if any(p is not None for p in prefixed):
-            res = self._continue_after_think(res, prefixed, list(all_gen_kwargs))
+            res = self._continue_after_think(res, prefixed, request_gen_kwargs)
         # Per-response length and thinking-format info on the raw generation, as on
         # vllm/sglang (thinking_* only with a close token known).
         hf_tokenizer = (
