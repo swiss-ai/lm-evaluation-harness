@@ -403,3 +403,10 @@ def test_a_token_request_that_fits_keeps_its_budget(tmp_path, num_concurrent):
         model.generate_until([instance])
 
     assert [payload["max_tokens"] for payload in sent] == [64]
+
+
+def test_a_text_prompt_leaves_behind_only_the_bos_the_server_adds(tmp_path):
+    # as real tokenizers decode two of them, with nothing in between; taking both
+    # would send fewer tokens than were counted (a rolling window then fails)
+    path = _tokenizer(tmp_path, "t", adds_bos=True, with_template=False)
+    assert _model(path)._without_server_bos("<s><s>The") == "<s>The"
