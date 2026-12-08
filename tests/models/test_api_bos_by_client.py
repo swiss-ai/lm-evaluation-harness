@@ -66,6 +66,20 @@ def _server_bos(path, text, add_special_tokens):
     return n
 
 
+def _server_ids(path, payload):
+    """The ids the model gets: token ids as sent, text as the server tokenizes it."""
+    prompt = payload["prompt"]
+    if isinstance(prompt, list):
+        prompt = prompt[0]
+    if isinstance(prompt, int):
+        return payload["prompt"]
+    if isinstance(prompt, list):
+        return prompt
+    fast = PreTrainedTokenizerFast.from_pretrained(path)
+    special = payload.get("add_special_tokens", True)
+    return fast(prompt, add_special_tokens=special).input_ids
+
+
 def _loglik_text(model, context, continuation):
     context_enc, continuation_enc = model._encode_pair(context, continuation)
     inputs, _, _ = model.batch_loglikelihood_requests(
@@ -140,14 +154,66 @@ def test_template_that_writes_bos_reaches_the_server_once(tmp_path, adds_bos):
     assert _server_bos(path, generation, add_special_tokens=False) == 1
 
 
-def test_without_the_option_a_template_that_writes_bos_is_doubled_by_the_server(
-    tmp_path,
+@pytest.mark.parametrize("add_bos_token", [False, True])
+@pytest.mark.parametrize("adds_bos", [True, False])
+@pytest.mark.parametrize("bos_by_client", [False, True])
+@pytest.mark.parametrize("tokenized_requests", [False, True])
+def test_a_chat_prompt_reaches_the_model_with_one_bos(
+    tmp_path, tokenized_requests, bos_by_client, adds_bos, add_bos_token
 ):
-    # the behaviour bos_by_client replaces: the template's <s> plus the one the server adds
-    path = _tokenizer(tmp_path, "adds", adds_bos=True, with_template=True)
-    model = _model(path)
+    path = _tokenizer(tmp_path, "t", adds_bos=adds_bos, with_template=True)
+    model = _model(
+        path,
+        tokenized_requests=tokenized_requests,
+        bos_by_client=bos_by_client,
+        add_bos_token=add_bos_token,
+    )
     rendered = model.apply_chat_template([{"role": "user", "content": "hi"}])
-    assert _server_bos(path, rendered, add_special_tokens=True) == 2
+    sent = []
+
+    def reply(payload, url=None):
+        sent.append(payload)
+        choice = {"index": 0, "text": "Paris", "finish_reason": "stop"}
+        # one token per word, as the server would echo them
+        prompt = payload["prompt"]
+        if payload.get("echo"):
+            ids = prompt if tokenized_requests else _server_ids(path, payload)
+            ids = ids[0] if isinstance(ids[0], list) else ids
+            choice["logprobs"] = {
+                "token_logprobs": [-1.0] * len(ids),
+                "tokens": ["x"] * len(ids),
+                "top_logprobs": [{"x": -1.0}] * len(ids),
+            }
+        return {"choices": [choice]}
+
+    with patch.object(model, "_post", side_effect=reply):
+        model.generate_until(
+            [
+                Instance(
+                    request_type="generate_until",
+                    doc={},
+                    arguments=(rendered, {"until": [], "max_gen_toks": 10}),
+                    idx=0,
+                )
+            ]
+        )
+        model.loglikelihood(
+            [
+                Instance(
+                    request_type="loglikelihood",
+                    doc={},
+                    arguments=(rendered, " Paris"),
+                    idx=0,
+                )
+            ]
+        )
+
+    assert len(sent) == 2
+    bos = model.tokenizer.bos_token_id
+    for payload in sent:
+        ids = _server_ids(path, payload)
+        assert ids.count(bos) == 1
+        assert ids[0] == bos
 
 
 @pytest.mark.parametrize("num_concurrent", [1, 2])

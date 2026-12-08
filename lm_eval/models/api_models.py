@@ -658,6 +658,7 @@ class TemplateAPI(TemplateLM):
                 # assuming decoding is lossless. However, this is only for loglikelihood requests
                 # as we need to compute the context length. For generations, we don't need to tokenize.
                 messages = self.decode_batch(messages)
+            messages = [self._without_server_bos(m) for m in messages]
             if self._batch_size <= 1:
                 # if batch is 1 return str
                 return messages[0]
@@ -792,7 +793,12 @@ class TemplateAPI(TemplateLM):
         if self.tokenizer_backend is None:
             return [string]
         elif self.tokenizer_backend == "huggingface":
-            if self.bos_by_client and not isinstance(string, str):
+            bos_text = getattr(self.tokenizer, "bos_token", None)
+            if (
+                bos_text
+                and not isinstance(string, str)
+                and any(s.startswith(bos_text) for s in string)
+            ):
                 # each prompt says for itself whether its template wrote the BOS
                 return [
                     self.tok_encode(
@@ -803,13 +809,7 @@ class TemplateAPI(TemplateLM):
             # by default for CausalLM - false or self.add_bos_token is set
             if not add_special_tokens:
                 add_special_tokens = False or self.add_bos_token
-            bos_text = getattr(self.tokenizer, "bos_token", None)
-            if (
-                self.bos_by_client
-                and isinstance(string, str)
-                and bos_text
-                and string.startswith(bos_text)
-            ):
+            if bos_text and isinstance(string, str) and string.startswith(bos_text):
                 # written by the chat template: the tokenizer must not add another
                 add_special_tokens = False
             encoding: list[list[int]] | list[int] = self.tokenizer(
@@ -892,6 +892,19 @@ class TemplateAPI(TemplateLM):
         ):
             return prompt
         return bos + prompt
+
+    def _without_server_bos(self, text: str) -> str:
+        """``text`` as it is sent for the server to tokenize: without a written BOS
+        (by the chat template, or decoded from ids) when the server's tokenizer adds
+        one itself. With bos_by_client the server adds none, so the text keeps it."""
+        if self.bos_by_client or self.tokenizer_backend != "huggingface":
+            return text
+        bos = getattr(self.tokenizer, "bos_token", None)
+        if not bos or not self._tokenizer_adds_bos:
+            return text
+        while text.startswith(bos):
+            text = text.removeprefix(bos)
+        return text
 
     def decode_batch(self, tokens: list[list[int]]) -> list[str]:
         if self.tokenizer_backend == "huggingface":
