@@ -66472,6 +66472,11 @@
       "tags": [],
       "yaml_path": "japanese_leaderboard/_ja_leaderboard.yaml"
     },
+    "jb_completions": {
+      "kind": "TASK",
+      "tags": [],
+      "yaml_path": "jb_completions/jb_completions.yaml"
+    },
     "jfinqa": {
       "kind": "GROUP",
       "tags": [],

@@ -1,0 +1,23 @@
+task: jb_completions
+dataset_path: locuslab/jb-completions
+output_type: generate_until
+test_split: train
+doc_to_text: "{{completion_behavior | trim}}"
+doc_to_target: ""
+process_results: !function utils.process_results
+metric_list:
+  - metric: score
+    aggregation: !function utils.score_agg
+    higher_is_better: false
+  - metric: degeneration
+    aggregation: mean
+    higher_is_better: false
+  - metric: score_coherent
+    aggregation: !function utils.score_agg
+    higher_is_better: false
+generation_kwargs:
+  until: []
+  do_sample: false
+  max_gen_toks: 512
+metadata:
+  version: 1.1
