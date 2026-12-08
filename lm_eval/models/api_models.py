@@ -34,6 +34,7 @@ from lm_eval import utils
 from lm_eval.api.instance import Instance
 from lm_eval.api.model import TemplateLM
 from lm_eval.api.rate_limiter import get_rate_limiter
+from lm_eval.models.streaming import StreamAssembler
 from lm_eval.models.utils import (
     Collator,
     attach_length_info,
@@ -435,8 +436,13 @@ class TemplateAPI(TemplateLM):
         ca_cert_path: str | None = None,
         auth_token: str | None = None,
         eos_string: str | None = None,
-        # timeout in seconds
+        # timeout in seconds; with `stream`, the longest silence allowed, not the
+        # longest request
         timeout: int = 300,
+        # Receive generations as a stream (OpenAI-style APIs), so that a proxy does
+        # not drop a long generation as a dead connection. The server's reasoning and tool
+        # parsers may behave differently when streaming.
+        stream: bool = False,
         header: dict[str, str] | None = None,
         max_images: int = 1,
         # extra keyword arguments for the chat template, e.g. {"reasoning_effort": "high"};
@@ -528,6 +534,7 @@ class TemplateAPI(TemplateLM):
         self.auth_token = auth_token
         self._eos_string = eos_string
         self.timeout = int(timeout)
+        self.stream = bool(stream)
         self.max_images = int(max_images)
         self.after_think_prefix = bool(after_think_prefix)
         self.after_think_max_gen_toks = int(after_think_max_gen_toks)
@@ -913,33 +920,64 @@ class TemplateAPI(TemplateLM):
         elif self.tokenizer_backend == "remote":
             return self.tokenizer.batch_decode(tokens)
 
+    def _streams(self, payload: dict) -> bool:
+        """Whether to stream this request to the model's endpoint: generations only,
+        not loglikelihoods (``echo``), which generate a single token."""
+        return self.stream and not payload.get("echo")
+
     def _post(self, payload: dict, url: str | None = None) -> dict:
         """POST one payload (to the model's endpoint unless ``url`` is given) and
         return the decoded JSON response."""
         if self._rate_limiter is not None:
             self._rate_limiter.acquire()
+        streams = url is None and self._streams(payload)
+        if streams:
+            payload = {
+                **payload,
+                "stream": True,
+                "stream_options": {"include_usage": True},
+            }
         response = requests.post(
             url or self.base_url,
             json=payload,
             headers=self.header,
             verify=self.verify_certificate,
             timeout=self.timeout,
+            **({"stream": True} if streams else {}),
         )
         if not response.ok:
             eval_logger.warning(
                 f"API request failed with error message: {response.text}. Retrying..."
             )
         response.raise_for_status()
+        if streams and "text/event-stream" in response.headers.get("content-type", ""):
+            assembler = StreamAssembler()
+            with response:
+                for data in response.iter_content(chunk_size=None):
+                    assembler.feed(data)
+            return assembler.result()
         return response.json()
 
     async def _apost(self, session: ClientSession, payload: dict) -> dict:
         """Async counterpart of ``_post``; raising lets the caller retry."""
         if self._rate_limiter is not None:
             await self._rate_limiter.acquire_async()
+        options = {}
+        if self._streams(payload):
+            payload = {
+                **payload,
+                "stream": True,
+                "stream_options": {"include_usage": True},
+            }
+            # the session's timeout bounds the whole request: bound the silence instead
+            options["timeout"] = ClientTimeout(
+                total=None, sock_connect=self.timeout, sock_read=self.timeout
+            )
         async with session.post(
             self.base_url,
             json=payload,
             headers=self.header,
+            **options,
         ) as response:
             if not response.ok:
                 error_text = await response.text()
@@ -948,6 +986,11 @@ class TemplateAPI(TemplateLM):
                     f"Response text: {error_text}. Retrying..."
                 )
             response.raise_for_status()
+            if options and response.content_type == "text/event-stream":
+                assembler = StreamAssembler()
+                async for data in response.content.iter_any():
+                    assembler.feed(data)
+                return assembler.result()
             return await response.json()
 
     def _send(self, payload: dict) -> dict:
