@@ -103,6 +103,33 @@ def test_unplayed_turns_emit_no_metrics():
     assert not any(k.startswith("turn_3_") for k in out)
 
 
+def test_missing_turn_stored_as_none_string_is_skipped():
+    row = _raw_row("two", [T1, T2])
+    for field in ("prompt", "instruction_id_list", "kwargs"):
+        row[f"turn_3_{field}"] = "None"
+    (doc,) = utils.process_docs(Dataset.from_list([row]))
+    assert len(doc["prompts"]) == 2
+
+
+def test_missing_reply_counts_as_failed_turn():
+    out = utils.process_results(_docs()[0], [["fine", None]])
+    assert out["turn_2_prompt_level_strict_acc"] is False
+    assert out["turn_3_prompt_level_strict_acc"] is False
+    assert out["turn_3_inst_level_strict_acc"] == [False, False, False]
+
+
+def test_empty_kwargs_are_dropped_before_build_description():
+    # "" means unset, as None does: the checker must not get relation="".
+    inp = utils.InputExample(
+        key=0,
+        instruction_id_list=["length_constraints:number_sentences"],
+        prompt="",
+        kwargs=[{"num_sentences": 2, "relation": ""}],
+    )
+    utils.test_instruction_following_strict(inp, "One. Two. Three.")
+    utils.test_instruction_following_loose(inp, "One. Two. Three.")
+
+
 def test_overall_and_per_language_keys():
     single = utils.process_results(_docs()[0], ["no commas here"])
     assert single["overall"] == single["overall_english"]

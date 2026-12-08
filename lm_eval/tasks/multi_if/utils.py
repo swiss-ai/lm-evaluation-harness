@@ -41,7 +41,7 @@ def test_instruction_following_strict(
         instruction = instruction_cls(instruction_id)
 
         # Remove None values from kwargs to avoid unexpected keyword argument errors in build_description method.
-        kwargs = {k: v for k, v in inp.kwargs[index].items() if v is not None}
+        kwargs = {k: v for k, v in inp.kwargs[index].items() if v}
         instruction.build_description(**kwargs)
         args = instruction.get_instruction_args()
         if args and "prompt" in args:
@@ -92,7 +92,7 @@ def test_instruction_following_loose(
         instruction = instruction_cls(instruction_id)
 
         # Remove None values from kwargs to avoid unexpected keyword argument errors in build_description method.
-        kwargs = {k: v for k, v in inp.kwargs[index].items() if v is not None}
+        kwargs = {k: v for k, v in inp.kwargs[index].items() if v}
         instruction.build_description(**kwargs)
         args = instruction.get_instruction_args()
         if args and "prompt" in args:
@@ -115,12 +115,16 @@ def test_instruction_following_loose(
     )
 
 
+def _missing(value):
+    return value is None or value == "None" or len(str(value).strip()) == 0
+
+
 def process_docs(dataset):
     processed_dataset = []
     for doc in dataset:
         prompts, instruction_ids, kwargs = [], [], []
         for t in (1, 2, 3):
-            if not doc[f"turn_{t}_prompt"]:
+            if _missing(doc[f"turn_{t}_prompt"]):
                 break
             prompts.append(json.loads(doc[f"turn_{t}_prompt"])["content"])
             instruction_ids.append(json.loads(doc[f"turn_{t}_instruction_id_list"]))
@@ -166,12 +170,15 @@ def _with_overall(scores, language, prefix=""):
 
 def process_results(doc, results):
     responses = results[0]
-    if isinstance(responses, str):  # multi-if: one response
-        return _with_overall(_score(doc, 0, responses), doc["language"])
-    # multi-if-multiturn: one response per turn
+    if responses is None or isinstance(responses, str):  # multi-if: one response
+        return _with_overall(_score(doc, 0, responses or ""), doc["language"])
+    # multi-if-multiturn: one response per played turn. A turn the rollout did
+    # not produce is scored as an empty reply, so it counts as a failure
+    # instead of dropping out of that turn's averages.
     out = {}
-    for i, response in enumerate(responses):
-        scores = _score(doc, i, response)
+    for i in range(min(len(doc["prompts"]), MAX_TURNS)):
+        response = responses[i] if i < len(responses) else None
+        scores = _score(doc, i, response or "")
         out |= _with_overall(scores, doc["language"], prefix=f"turn_{i + 1}_")
     return out
 

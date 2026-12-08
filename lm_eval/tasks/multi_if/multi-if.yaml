@@ -60,3 +60,12 @@ repeat_support:
   inst_level_strict_acc: native
   prompt_level_loose_acc: binary
   inst_level_loose_acc: native
+  overall: native
+  overall_english: native
+  overall_french: native
+  overall_hindi: native
+  overall_portuguese: native
+  overall_spanish: native
+  overall_russian: native
+  overall_italian: native
+  overall_chinese: native
