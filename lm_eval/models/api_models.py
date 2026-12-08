@@ -440,7 +440,8 @@ class TemplateAPI(TemplateLM):
         # longest request
         timeout: int = 300,
         # Receive generations as a stream (OpenAI-style APIs), so that a proxy does
-        # not drop a long generation as a dead connection. Same results either way.
+        # not drop a long generation as a dead connection. The server's reasoning and tool
+        # parsers may behave differently when streaming.
         stream: bool = False,
         header: dict[str, str] | None = None,
         max_images: int = 1,
