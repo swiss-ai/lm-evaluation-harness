@@ -1,6 +1,7 @@
 import abc
 import asyncio
 import copy
+import functools
 import hashlib
 import itertools
 import json
@@ -34,6 +35,7 @@ from lm_eval import utils
 from lm_eval.api.instance import Instance
 from lm_eval.api.model import TemplateLM
 from lm_eval.api.rate_limiter import get_rate_limiter
+from lm_eval.models.adaptive_concurrency import AdaptiveConcurrency, EndpointDownError
 from lm_eval.models.streaming import StreamAssembler
 from lm_eval.models.utils import (
     Collator,
@@ -408,6 +410,15 @@ class TemplateAPI(TemplateLM):
         truncate: bool = False,
         # number of concurrent requests. More useful if not batching
         num_concurrent: int = 1,
+        # Let the number of requests in flight follow the endpoint: +1 after a streak
+        # of successes, halved on 429/502/503/504, timeouts and cut responses, with
+        # num_concurrent as the maximum; and pause all requests while the endpoint is
+        # down, for up to max_outage_minutes, without using up max_retries.
+        # See lm_eval/models/adaptive_concurrency.py. Needs num_concurrent > 1.
+        adaptive_concurrency: bool = False,
+        # where the adaptive limit starts; default: num_concurrent
+        initial_concurrent: int | None = None,
+        max_outage_minutes: float = 30,
         # maximum HTTP request starts per minute; unset disables rate limiting
         requests_per_minute: float | None = None,
         max_retries: int = 3,
@@ -516,6 +527,17 @@ class TemplateAPI(TemplateLM):
                 "Concurrent requests are disabled. To enable concurrent requests, set `num_concurrent` > 1."
             )
         self._concurrent = int(num_concurrent)
+        self._adaptive: AdaptiveConcurrency | None = None
+        if adaptive_concurrency and self._concurrent > 1:
+            self._adaptive = AdaptiveConcurrency(
+                self._concurrent,
+                initial=initial_concurrent,
+                max_outage_minutes=max_outage_minutes,
+            )
+        elif adaptive_concurrency:
+            eval_logger.warning(
+                "adaptive_concurrency needs num_concurrent > 1 (its maximum); ignored."
+            )
         self._rate_limiter = get_rate_limiter(
             requests_per_minute,
             scope=f"model:{self.base_url}:{self.model}",
@@ -993,6 +1015,8 @@ class TemplateAPI(TemplateLM):
                     f"Response text: {error_text}. Retrying..."
                 )
             response.raise_for_status()
+            if self._adaptive is not None:
+                self._adaptive.alive()
             if options and response.content_type == "text/event-stream":
                 assembler = StreamAssembler()
                 async for data in response.content.iter_any():
@@ -1289,6 +1313,31 @@ class TemplateAPI(TemplateLM):
             if acquired:
                 sem.release()
 
+    async def _adaptive_call(
+        self, progress: "_RequestProgress", *, sem: AdaptiveConcurrency, **kwargs
+    ):
+        """``amodel_call`` with retries, under adaptive concurrency: ``sem`` is the
+        limiter, and failures while the endpoint is down are retried without being
+        counted against ``max_retries``."""
+        attempt = 0
+        while True:
+            try:
+                result = await self.amodel_call(sem=sem, **kwargs)
+            except EndpointDownError:
+                raise
+            except Exception as e:  # retried, as tenacity does
+                if not sem.failed(e):
+                    continue  # waits in acquire() until the endpoint is back
+                attempt += 1
+                if attempt >= self.max_retries:
+                    raise
+                progress.retried()
+                eval_logger.info(f"Retry attempt {attempt}")
+                await asyncio.sleep(sem.retry_wait(attempt))
+            else:
+                sem.succeeded()
+                return result
+
     def batch_loglikelihood_requests(
         self, chunks: Iterable[list[LogLikelihoodInputs]]
     ) -> tuple[list[list[int]], list[int], list[tuple[str, str]]]:
@@ -1345,6 +1394,10 @@ class TemplateAPI(TemplateLM):
                 reraise=True,
                 before_sleep=_before_sleep,
             )(self.amodel_call)
+            if self._adaptive is not None:
+                self._adaptive.start_run()
+                sem = self._adaptive
+                retry_ = functools.partial(self._adaptive_call, progress)
             # Create tasks for each batch of request
             tasks = []
             for i, (message, cache_key, ctxlen) in enumerate(

@@ -53,6 +53,21 @@ When initializing a `TemplateAPI` instance or a subclass, you can provide severa
   - Useful for APIs that support parallel processing.
   - Default is 1 (sequential processing).
 
+- `adaptive_concurrency` (bool, optional):
+  - Let the number of requests in flight follow the endpoint instead of staying at `num_concurrent`, which becomes the maximum (it must be above 1), e.g. `--model_args ...,num_concurrent=64,adaptive_concurrency=True`. Each change of the limit is logged (`adaptive concurrency: limit 64 -> 32 (...)`), so the log shows the rate a run settled at. The limit is kept from one task of a run to the next.
+  - Up: +1 after `min(limit, 10)` successes in a row while the limit was in use.
+  - Down: halved (never below 1) on a 429, or when two different requests among the last 20 results failed with a 502/504, a timeout, or a response or stream that was cut. One request that keeps failing does not lower it, and the failures of requests started before a halving do not halve it again.
+  - Endpoint down: a refused connection, a DNS failure, a 503, or a 502/504 within 10 seconds of sending pauses all new requests. One request at a time is sent as a probe (the first at once, then every 30 seconds); requests resume when the server answers one. Failures during the pause are not counted against `max_retries` (the failure that starts it is); the run ends with `EndpointDownError` when the pause lasts longer than `max_outage_minutes`. A 502/504 on a long request is not taken for an outage. When the first probe is answered, a 503 counts as a failure towards halving instead.
+  - A probe is a real request of the run. The pause ends when its response starts, which without `stream` is when its generation is complete.
+  - Applies to concurrent requests of the OpenAI-style API models (sent with aiohttp), not to `num_concurrent=1`.
+  - Default is `False`: a fixed `num_concurrent`, and `max_retries` attempts per request.
+
+- `initial_concurrent` (int, optional):
+  - With `adaptive_concurrency`, the limit the run starts at. Default is `num_concurrent`: the run starts as without it and slows down when the endpoint struggles.
+
+- `max_outage_minutes` (float, optional):
+  - With `adaptive_concurrency`, how long the endpoint may stay down (e.g. a server restart) before the run fails. Default is 30.
+
 - `requests_per_minute` (float, optional):
   - Maximum number of HTTP request starts per minute. Requests are evenly spaced and retries consume request slots.
   - By default the limiter is process-local. Set `LM_EVAL_RATE_LIMIT_STATE_DIR` to a shared-filesystem directory to coordinate the same endpoint/model budget across processes or cluster nodes.
