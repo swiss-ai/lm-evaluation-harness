@@ -29,7 +29,7 @@ _CITATION = """
 
 def assert_unitxt_installed():
     if importlib.util.find_spec("unitxt") is None:
-        raise Exception(
+        raise Exception(  # noqa: TRY002
             "Please install unitxt via 'pip install unitxt'. For more information see: https://www.unitxt.ai/"
         )
 
@@ -38,7 +38,7 @@ def assert_unitxt_installed():
     # Function argument change due to https://github.com/IBM/unitxt/pull/1564
     unitxt_version = tuple(map(int, (unitxt_version.split("."))))
     if unitxt_version < (1, 17, 2):
-        raise Exception(
+        raise Exception(  # noqa: TRY002
             "Please install a more recent version of unitxt via 'pip install --upgrade unitxt' to avoid errors due to breaking changes"
         )
 
@@ -68,6 +68,8 @@ class Unitxt(ConfigurableTask):
             config={
                 "metadata": {"version": self.VERSION},
                 "dataset_name": config["recipe"],
+                "dataset_kwargs": config.get("dataset_kwargs", {}),
+                "task": config.get("task"),
             }
         )
         self.image_decoder = datasets.Image()
@@ -77,7 +79,10 @@ class Unitxt(ConfigurableTask):
         assert_unitxt_installed()
         from unitxt import load_dataset
 
-        self.dataset = load_dataset(self.DATASET_NAME, use_cache=True)
+        if dataset_kwargs is None:
+            dataset_kwargs = {}
+
+        self.dataset = load_dataset(self.DATASET_NAME, use_cache=True, **dataset_kwargs)
 
     def has_training_docs(self):
         return "train" in self.dataset
@@ -116,7 +121,7 @@ class Unitxt(ConfigurableTask):
                 formated_source = chat_template(self.doc_to_text(doc))
                 return formated_source
             else:
-                raise Exception(
+                raise Exception(  # noqa: TRY002
                     "Got chat template format from Unitxt, but apply_chat_template is false. Add '--apply_chat_template' to command line."
                 )
         else:

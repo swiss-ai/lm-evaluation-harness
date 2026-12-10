@@ -178,7 +178,7 @@ class Group:
                     filter_name = key[len(prefix) :]  # Extract filter part
                     discovered_filters.add(filter_name)
 
-        return sorted(list(discovered_filters))  # Sort for deterministic ordering
+        return sorted(discovered_filters)  # Sort for deterministic ordering
 
     def aggregate(self, task_metrics: dict[str, _TaskMetrics]) -> _TaskMetrics:
         """
@@ -193,7 +193,11 @@ class Group:
             Aggregated metrics dict for this group:
             {"alias": str, "acc,none": float, "acc_stderr,none": float, "sample_len": int, ...}
         """
-        from lm_eval.api.metrics import aggregate_subtask_metrics, pooled_sample_stderr
+        from lm_eval.api.metrics import (
+            aggregate_subtask_metrics,
+            pooled_sample_stderr,
+            unweighted_mean_stderr,
+        )
 
         group_metrics: dict[str, Any] = {
             "alias": self.alias or self.name,
@@ -271,7 +275,16 @@ class Group:
                     sample_count[metric_key] = sum(sizes)
 
                     if len(stderrs) == len(values) and "N/A" not in stderrs:
-                        group_metrics[stderr_key] = pooled_sample_stderr(stderrs, sizes)
+                        # The stderr must match the point estimate: pooled (size-weighted)
+                        # stderr for the size-weighted mean, but the stderr of the simple
+                        # unweighted mean when weight_by_size=False (otherwise the reported
+                        # error bar is overconfident).
+                        if agg_config.weight_by_size:
+                            group_metrics[stderr_key] = pooled_sample_stderr(
+                                stderrs, sizes
+                            )
+                        else:
+                            group_metrics[stderr_key] = unweighted_mean_stderr(stderrs)
                     else:
                         group_metrics[stderr_key] = "N/A"
 

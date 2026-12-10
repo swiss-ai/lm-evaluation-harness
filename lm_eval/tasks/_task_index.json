@@ -23558,6 +23558,21 @@
       "tags": [],
       "yaml_path": "chartqa/chartqa_llama_90.yaml"
     },
+    "cieacova": {
+      "kind": "GROUP",
+      "tags": [],
+      "yaml_path": "catalan_bench/cieacova/cieacova.yaml"
+    },
+    "cieacova_choice": {
+      "kind": "TASK",
+      "tags": [],
+      "yaml_path": "catalan_bench/cieacova/cieacova_choice.yaml"
+    },
+    "cieacova_word": {
+      "kind": "TASK",
+      "tags": [],
+      "yaml_path": "catalan_bench/cieacova/cieacova_word.yaml"
+    },
     "claim_stance_topic": {
       "kind": "PY_TASK",
       "tags": [],
@@ -57942,6 +57957,415 @@
       "tags": [],
       "yaml_path": "graphwalks/graphwalks_1M.yaml"
     },
+    "greekmmlu": {
+      "kind": "GROUP",
+      "tags": [],
+      "yaml_path": "greekmmlu/_greekmmlu.yaml"
+    },
+    "greekmmlu_accounting": {
+      "kind": "TASK",
+      "tags": [
+        "greekmmlu_social_sciences_tasks"
+      ],
+      "yaml_path": "greekmmlu/greekmmlu_accounting.yaml"
+    },
+    "greekmmlu_agriculture_professional": {
+      "kind": "TASK",
+      "tags": [
+        "greekmmlu_stem_tasks"
+      ],
+      "yaml_path": "greekmmlu/greekmmlu_agriculture_professional.yaml"
+    },
+    "greekmmlu_agriculture_university": {
+      "kind": "TASK",
+      "tags": [
+        "greekmmlu_stem_tasks"
+      ],
+      "yaml_path": "greekmmlu/greekmmlu_agriculture_university.yaml"
+    },
+    "greekmmlu_art_professional": {
+      "kind": "TASK",
+      "tags": [
+        "greekmmlu_humanities_tasks"
+      ],
+      "yaml_path": "greekmmlu/greekmmlu_art_professional.yaml"
+    },
+    "greekmmlu_art_secondary_school": {
+      "kind": "TASK",
+      "tags": [
+        "greekmmlu_humanities_tasks"
+      ],
+      "yaml_path": "greekmmlu/greekmmlu_art_secondary_school.yaml"
+    },
+    "greekmmlu_art_university": {
+      "kind": "TASK",
+      "tags": [
+        "greekmmlu_humanities_tasks"
+      ],
+      "yaml_path": "greekmmlu/greekmmlu_art_university.yaml"
+    },
+    "greekmmlu_biology": {
+      "kind": "TASK",
+      "tags": [
+        "greekmmlu_stem_tasks"
+      ],
+      "yaml_path": "greekmmlu/greekmmlu_biology.yaml"
+    },
+    "greekmmlu_chemistry": {
+      "kind": "TASK",
+      "tags": [
+        "greekmmlu_stem_tasks"
+      ],
+      "yaml_path": "greekmmlu/greekmmlu_chemistry.yaml"
+    },
+    "greekmmlu_civil_engineering": {
+      "kind": "TASK",
+      "tags": [
+        "greekmmlu_stem_tasks"
+      ],
+      "yaml_path": "greekmmlu/greekmmlu_civil_engineering.yaml"
+    },
+    "greekmmlu_clinical_knowledge": {
+      "kind": "TASK",
+      "tags": [
+        "greekmmlu_stem_tasks"
+      ],
+      "yaml_path": "greekmmlu/greekmmlu_clinical_knowledge.yaml"
+    },
+    "greekmmlu_computer_networks_and_security": {
+      "kind": "TASK",
+      "tags": [
+        "greekmmlu_stem_tasks"
+      ],
+      "yaml_path": "greekmmlu/greekmmlu_computer_networks_and_security.yaml"
+    },
+    "greekmmlu_computer_science_professional": {
+      "kind": "TASK",
+      "tags": [
+        "greekmmlu_stem_tasks"
+      ],
+      "yaml_path": "greekmmlu/greekmmlu_computer_science_professional.yaml"
+    },
+    "greekmmlu_computer_science_university": {
+      "kind": "TASK",
+      "tags": [
+        "greekmmlu_stem_tasks"
+      ],
+      "yaml_path": "greekmmlu/greekmmlu_computer_science_university.yaml"
+    },
+    "greekmmlu_driving_rules": {
+      "kind": "TASK",
+      "tags": [
+        "greekmmlu_other_tasks"
+      ],
+      "yaml_path": "greekmmlu/greekmmlu_driving_rules.yaml"
+    },
+    "greekmmlu_economics_professional": {
+      "kind": "TASK",
+      "tags": [
+        "greekmmlu_social_sciences_tasks"
+      ],
+      "yaml_path": "greekmmlu/greekmmlu_economics_professional.yaml"
+    },
+    "greekmmlu_economics_university": {
+      "kind": "TASK",
+      "tags": [
+        "greekmmlu_social_sciences_tasks"
+      ],
+      "yaml_path": "greekmmlu/greekmmlu_economics_university.yaml"
+    },
+    "greekmmlu_education_professional": {
+      "kind": "TASK",
+      "tags": [
+        "greekmmlu_social_sciences_tasks"
+      ],
+      "yaml_path": "greekmmlu/greekmmlu_education_professional.yaml"
+    },
+    "greekmmlu_education_university": {
+      "kind": "TASK",
+      "tags": [
+        "greekmmlu_social_sciences_tasks"
+      ],
+      "yaml_path": "greekmmlu/greekmmlu_education_university.yaml"
+    },
+    "greekmmlu_electrical_engineering": {
+      "kind": "TASK",
+      "tags": [
+        "greekmmlu_stem_tasks"
+      ],
+      "yaml_path": "greekmmlu/greekmmlu_electrical_engineering.yaml"
+    },
+    "greekmmlu_general_knowledge": {
+      "kind": "TASK",
+      "tags": [
+        "greekmmlu_other_tasks"
+      ],
+      "yaml_path": "greekmmlu/greekmmlu_general_knowledge.yaml"
+    },
+    "greekmmlu_geography_primary_school": {
+      "kind": "TASK",
+      "tags": [
+        "greekmmlu_social_sciences_tasks"
+      ],
+      "yaml_path": "greekmmlu/greekmmlu_geography_primary_school.yaml"
+    },
+    "greekmmlu_geography_secondary_school": {
+      "kind": "TASK",
+      "tags": [
+        "greekmmlu_social_sciences_tasks"
+      ],
+      "yaml_path": "greekmmlu/greekmmlu_geography_secondary_school.yaml"
+    },
+    "greekmmlu_government_and_politics_primary_school": {
+      "kind": "TASK",
+      "tags": [
+        "greekmmlu_social_sciences_tasks"
+      ],
+      "yaml_path": "greekmmlu/greekmmlu_government_and_politics_primary_school.yaml"
+    },
+    "greekmmlu_government_and_politics_secondary_school": {
+      "kind": "TASK",
+      "tags": [
+        "greekmmlu_social_sciences_tasks"
+      ],
+      "yaml_path": "greekmmlu/greekmmlu_government_and_politics_secondary_school.yaml"
+    },
+    "greekmmlu_greek_history_primary_school": {
+      "kind": "TASK",
+      "tags": [
+        "greekmmlu_humanities_tasks"
+      ],
+      "yaml_path": "greekmmlu/greekmmlu_greek_history_primary_school.yaml"
+    },
+    "greekmmlu_greek_history_professional": {
+      "kind": "TASK",
+      "tags": [
+        "greekmmlu_humanities_tasks"
+      ],
+      "yaml_path": "greekmmlu/greekmmlu_greek_history_professional.yaml"
+    },
+    "greekmmlu_greek_history_secondary_school": {
+      "kind": "TASK",
+      "tags": [
+        "greekmmlu_humanities_tasks"
+      ],
+      "yaml_path": "greekmmlu/greekmmlu_greek_history_secondary_school.yaml"
+    },
+    "greekmmlu_greek_literature": {
+      "kind": "TASK",
+      "tags": [
+        "greekmmlu_humanities_tasks"
+      ],
+      "yaml_path": "greekmmlu/greekmmlu_greek_literature.yaml"
+    },
+    "greekmmlu_greek_mythology": {
+      "kind": "TASK",
+      "tags": [
+        "greekmmlu_humanities_tasks"
+      ],
+      "yaml_path": "greekmmlu/greekmmlu_greek_mythology.yaml"
+    },
+    "greekmmlu_greek_traditions": {
+      "kind": "TASK",
+      "tags": [
+        "greekmmlu_humanities_tasks"
+      ],
+      "yaml_path": "greekmmlu/greekmmlu_greek_traditions.yaml"
+    },
+    "greekmmlu_humanities": {
+      "kind": "GROUP",
+      "tags": [],
+      "yaml_path": "greekmmlu/_greekmmlu_humanities.yaml"
+    },
+    "greekmmlu_humanities_tasks": {
+      "kind": "TAG",
+      "tags": [
+        "greekmmlu_art_professional",
+        "greekmmlu_art_secondary_school",
+        "greekmmlu_art_university",
+        "greekmmlu_greek_history_primary_school",
+        "greekmmlu_greek_history_professional",
+        "greekmmlu_greek_history_secondary_school",
+        "greekmmlu_greek_literature",
+        "greekmmlu_greek_mythology",
+        "greekmmlu_greek_traditions",
+        "greekmmlu_prehistory",
+        "greekmmlu_world_history",
+        "greekmmlu_world_religions"
+      ],
+      "yaml_path": null
+    },
+    "greekmmlu_law": {
+      "kind": "TASK",
+      "tags": [
+        "greekmmlu_social_sciences_tasks"
+      ],
+      "yaml_path": "greekmmlu/greekmmlu_law.yaml"
+    },
+    "greekmmlu_management_professional": {
+      "kind": "TASK",
+      "tags": [
+        "greekmmlu_social_sciences_tasks"
+      ],
+      "yaml_path": "greekmmlu/greekmmlu_management_professional.yaml"
+    },
+    "greekmmlu_management_university": {
+      "kind": "TASK",
+      "tags": [
+        "greekmmlu_social_sciences_tasks"
+      ],
+      "yaml_path": "greekmmlu/greekmmlu_management_university.yaml"
+    },
+    "greekmmlu_maritime_safety_and_rescue_operations": {
+      "kind": "TASK",
+      "tags": [
+        "greekmmlu_other_tasks"
+      ],
+      "yaml_path": "greekmmlu/greekmmlu_maritime_safety_and_rescue_operations.yaml"
+    },
+    "greekmmlu_mathematics": {
+      "kind": "TASK",
+      "tags": [
+        "greekmmlu_stem_tasks"
+      ],
+      "yaml_path": "greekmmlu/greekmmlu_mathematics.yaml"
+    },
+    "greekmmlu_medicine_professional": {
+      "kind": "TASK",
+      "tags": [
+        "greekmmlu_stem_tasks"
+      ],
+      "yaml_path": "greekmmlu/greekmmlu_medicine_professional.yaml"
+    },
+    "greekmmlu_medicine_university": {
+      "kind": "TASK",
+      "tags": [
+        "greekmmlu_stem_tasks"
+      ],
+      "yaml_path": "greekmmlu/greekmmlu_medicine_university.yaml"
+    },
+    "greekmmlu_modern_greek_language_primary_school": {
+      "kind": "TASK",
+      "tags": [
+        "greekmmlu_social_sciences_tasks"
+      ],
+      "yaml_path": "greekmmlu/greekmmlu_modern_greek_language_primary_school.yaml"
+    },
+    "greekmmlu_modern_greek_language_secondary_school": {
+      "kind": "TASK",
+      "tags": [
+        "greekmmlu_social_sciences_tasks"
+      ],
+      "yaml_path": "greekmmlu/greekmmlu_modern_greek_language_secondary_school.yaml"
+    },
+    "greekmmlu_other": {
+      "kind": "GROUP",
+      "tags": [],
+      "yaml_path": "greekmmlu/_greekmmlu_other.yaml"
+    },
+    "greekmmlu_other_tasks": {
+      "kind": "TAG",
+      "tags": [
+        "greekmmlu_driving_rules",
+        "greekmmlu_general_knowledge",
+        "greekmmlu_maritime_safety_and_rescue_operations"
+      ],
+      "yaml_path": null
+    },
+    "greekmmlu_physics_primary_school": {
+      "kind": "TASK",
+      "tags": [
+        "greekmmlu_stem_tasks"
+      ],
+      "yaml_path": "greekmmlu/greekmmlu_physics_primary_school.yaml"
+    },
+    "greekmmlu_physics_professional": {
+      "kind": "TASK",
+      "tags": [
+        "greekmmlu_stem_tasks"
+      ],
+      "yaml_path": "greekmmlu/greekmmlu_physics_professional.yaml"
+    },
+    "greekmmlu_physics_university": {
+      "kind": "TASK",
+      "tags": [
+        "greekmmlu_stem_tasks"
+      ],
+      "yaml_path": "greekmmlu/greekmmlu_physics_university.yaml"
+    },
+    "greekmmlu_prehistory": {
+      "kind": "TASK",
+      "tags": [
+        "greekmmlu_humanities_tasks"
+      ],
+      "yaml_path": "greekmmlu/greekmmlu_prehistory.yaml"
+    },
+    "greekmmlu_social_sciences": {
+      "kind": "GROUP",
+      "tags": [],
+      "yaml_path": "greekmmlu/_greekmmlu_social_sciences.yaml"
+    },
+    "greekmmlu_social_sciences_tasks": {
+      "kind": "TAG",
+      "tags": [
+        "greekmmlu_accounting",
+        "greekmmlu_economics_professional",
+        "greekmmlu_economics_university",
+        "greekmmlu_education_professional",
+        "greekmmlu_education_university",
+        "greekmmlu_geography_primary_school",
+        "greekmmlu_geography_secondary_school",
+        "greekmmlu_government_and_politics_primary_school",
+        "greekmmlu_government_and_politics_secondary_school",
+        "greekmmlu_law",
+        "greekmmlu_management_professional",
+        "greekmmlu_management_university",
+        "greekmmlu_modern_greek_language_primary_school",
+        "greekmmlu_modern_greek_language_secondary_school"
+      ],
+      "yaml_path": null
+    },
+    "greekmmlu_stem": {
+      "kind": "GROUP",
+      "tags": [],
+      "yaml_path": "greekmmlu/_greekmmlu_stem.yaml"
+    },
+    "greekmmlu_stem_tasks": {
+      "kind": "TAG",
+      "tags": [
+        "greekmmlu_agriculture_professional",
+        "greekmmlu_agriculture_university",
+        "greekmmlu_biology",
+        "greekmmlu_chemistry",
+        "greekmmlu_civil_engineering",
+        "greekmmlu_clinical_knowledge",
+        "greekmmlu_computer_networks_and_security",
+        "greekmmlu_computer_science_professional",
+        "greekmmlu_computer_science_university",
+        "greekmmlu_electrical_engineering",
+        "greekmmlu_mathematics",
+        "greekmmlu_medicine_professional",
+        "greekmmlu_medicine_university",
+        "greekmmlu_physics_primary_school",
+        "greekmmlu_physics_professional",
+        "greekmmlu_physics_university"
+      ],
+      "yaml_path": null
+    },
+    "greekmmlu_world_history": {
+      "kind": "TASK",
+      "tags": [
+        "greekmmlu_humanities_tasks"
+      ],
+      "yaml_path": "greekmmlu/greekmmlu_world_history.yaml"
+    },
+    "greekmmlu_world_religions": {
+      "kind": "TASK",
+      "tags": [
+        "greekmmlu_humanities_tasks"
+      ],
+      "yaml_path": "greekmmlu/greekmmlu_world_religions.yaml"
+    },
     "groundcocoa": {
       "kind": "TASK",
       "tags": [],
@@ -65361,6 +65785,11 @@
       "tags": [],
       "yaml_path": "indicparam/indicparam_santali.yaml"
     },
+    "indicxnli_gu": {
+      "kind": "TASK",
+      "tags": [],
+      "yaml_path": "indicxnli/indicxnli_gu.yaml"
+    },
     "infinitebench": {
       "kind": "GROUP",
       "tags": [],
@@ -69840,6 +70269,81 @@
       "tags": [],
       "yaml_path": "legalbench/abercrombie.yaml"
     },
+    "legalbench_contract_nli": {
+      "kind": "GROUP",
+      "tags": [],
+      "yaml_path": "legalbench/_contract_nli.yaml"
+    },
+    "legalbench_contract_nli_confidentiality_of_agreement": {
+      "kind": "TASK",
+      "tags": [],
+      "yaml_path": "legalbench/contract_nli_confidentiality_of_agreement.yaml"
+    },
+    "legalbench_contract_nli_explicit_identification": {
+      "kind": "TASK",
+      "tags": [],
+      "yaml_path": "legalbench/contract_nli_explicit_identification.yaml"
+    },
+    "legalbench_contract_nli_inclusion_of_verbally_conveyed_information": {
+      "kind": "TASK",
+      "tags": [],
+      "yaml_path": "legalbench/contract_nli_inclusion_of_verbally_conveyed_information.yaml"
+    },
+    "legalbench_contract_nli_limited_use": {
+      "kind": "TASK",
+      "tags": [],
+      "yaml_path": "legalbench/contract_nli_limited_use.yaml"
+    },
+    "legalbench_contract_nli_no_licensing": {
+      "kind": "TASK",
+      "tags": [],
+      "yaml_path": "legalbench/contract_nli_no_licensing.yaml"
+    },
+    "legalbench_contract_nli_notice_on_compelled_disclosure": {
+      "kind": "TASK",
+      "tags": [],
+      "yaml_path": "legalbench/contract_nli_notice_on_compelled_disclosure.yaml"
+    },
+    "legalbench_contract_nli_permissible_acquirement_of_similar_information": {
+      "kind": "TASK",
+      "tags": [],
+      "yaml_path": "legalbench/contract_nli_permissible_acquirement_of_similar_information.yaml"
+    },
+    "legalbench_contract_nli_permissible_copy": {
+      "kind": "TASK",
+      "tags": [],
+      "yaml_path": "legalbench/contract_nli_permissible_copy.yaml"
+    },
+    "legalbench_contract_nli_permissible_development_of_similar_information": {
+      "kind": "TASK",
+      "tags": [],
+      "yaml_path": "legalbench/contract_nli_permissible_development_of_similar_information.yaml"
+    },
+    "legalbench_contract_nli_permissible_post-agreement_possession": {
+      "kind": "TASK",
+      "tags": [],
+      "yaml_path": "legalbench/contract_nli_permissible_post-agreement_possession.yaml"
+    },
+    "legalbench_contract_nli_return_of_confidential_information": {
+      "kind": "TASK",
+      "tags": [],
+      "yaml_path": "legalbench/contract_nli_return_of_confidential_information.yaml"
+    },
+    "legalbench_contract_nli_sharing_with_employees": {
+      "kind": "TASK",
+      "tags": [],
+      "yaml_path": "legalbench/contract_nli_sharing_with_employees.yaml"
+    },
+    "legalbench_contract_nli_sharing_with_third-parties": {
+      "kind": "TASK",
+      "tags": [],
+      "yaml_path": "legalbench/contract_nli_sharing_with_third-parties.yaml"
+    },
+    "legalbench_contract_nli_survival_of_obligations": {
+      "kind": "TASK",
+      "tags": [],
+      "yaml_path": "legalbench/contract_nli_survival_of_obligations.yaml"
+    },
     "legalbench_corporate_lobbying": {
       "kind": "TASK",
       "tags": [],
@@ -71114,6 +71618,121 @@
         "ruler_vt"
       ],
       "yaml_path": null
+    },
+    "longproc": {
+      "kind": "GROUP",
+      "tags": [],
+      "yaml_path": "longproc/_longproc.yaml"
+    },
+    "longproc_countdown": {
+      "kind": "GROUP",
+      "tags": [],
+      "yaml_path": "longproc/_longproc_countdown.yaml"
+    },
+    "longproc_countdown_0.5k": {
+      "kind": "TASK",
+      "tags": [],
+      "yaml_path": "longproc/countdown_0.5k.yaml"
+    },
+    "longproc_countdown_2k": {
+      "kind": "TASK",
+      "tags": [],
+      "yaml_path": "longproc/countdown_2k.yaml"
+    },
+    "longproc_countdown_8k": {
+      "kind": "TASK",
+      "tags": [],
+      "yaml_path": "longproc/countdown_8k.yaml"
+    },
+    "longproc_html_to_tsv": {
+      "kind": "GROUP",
+      "tags": [],
+      "yaml_path": "longproc/_longproc_html_to_tsv.yaml"
+    },
+    "longproc_html_to_tsv_0.5k": {
+      "kind": "TASK",
+      "tags": [],
+      "yaml_path": "longproc/html_to_tsv_0.5k.yaml"
+    },
+    "longproc_html_to_tsv_2k": {
+      "kind": "TASK",
+      "tags": [],
+      "yaml_path": "longproc/html_to_tsv_2k.yaml"
+    },
+    "longproc_html_to_tsv_8k": {
+      "kind": "TASK",
+      "tags": [],
+      "yaml_path": "longproc/html_to_tsv_8k.yaml"
+    },
+    "longproc_path_traversal": {
+      "kind": "GROUP",
+      "tags": [],
+      "yaml_path": "longproc/_longproc_path_traversal.yaml"
+    },
+    "longproc_path_traversal_0.5k": {
+      "kind": "TASK",
+      "tags": [],
+      "yaml_path": "longproc/path_traversal_0.5k.yaml"
+    },
+    "longproc_path_traversal_2k": {
+      "kind": "TASK",
+      "tags": [],
+      "yaml_path": "longproc/path_traversal_2k.yaml"
+    },
+    "longproc_path_traversal_8k": {
+      "kind": "TASK",
+      "tags": [],
+      "yaml_path": "longproc/path_traversal_8k.yaml"
+    },
+    "longproc_pseudo_to_code": {
+      "kind": "GROUP",
+      "tags": [],
+      "yaml_path": "longproc/_longproc_pseudo_to_code.yaml"
+    },
+    "longproc_pseudo_to_code_0.5k": {
+      "kind": "TASK",
+      "tags": [],
+      "yaml_path": "longproc/pseudo_to_code_0.5k.yaml"
+    },
+    "longproc_pseudo_to_code_2k": {
+      "kind": "TASK",
+      "tags": [],
+      "yaml_path": "longproc/pseudo_to_code_2k.yaml"
+    },
+    "longproc_tom_tracking": {
+      "kind": "GROUP",
+      "tags": [],
+      "yaml_path": "longproc/_longproc_tom_tracking.yaml"
+    },
+    "longproc_tom_tracking_0.5k": {
+      "kind": "TASK",
+      "tags": [],
+      "yaml_path": "longproc/tom_tracking_0.5k.yaml"
+    },
+    "longproc_tom_tracking_2k": {
+      "kind": "TASK",
+      "tags": [],
+      "yaml_path": "longproc/tom_tracking_2k.yaml"
+    },
+    "longproc_tom_tracking_8k": {
+      "kind": "TASK",
+      "tags": [],
+      "yaml_path": "longproc/tom_tracking_8k.yaml"
+    },
+    "longproc_travel_planning": {
+      "kind": "GROUP",
+      "tags": [],
+      "yaml_path": "longproc/_longproc_travel_planning.yaml"
+    },
+    "longproc_travel_planning_2k": {
+      "kind": "TASK",
+      "tags": [],
+      "yaml_path": "longproc/travel_planning_2k.yaml"
+    },
+    "longproc_travel_planning_8k": {
+      "kind": "TASK",
+      "tags": [],
+      "yaml_path": "longproc/travel_planning_8k.yaml"
     },
     "ltb_v1": {
       "kind": "TASK",
@@ -77323,253 +77942,401 @@
       "yaml_path": "mlogiqa/mlogiqa_mcq_zh.yaml"
     },
     "mlqa": {
-      "kind": "GROUP",
-      "tags": [],
-      "yaml_path": "swissai_eval/mlqa.yaml"
+      "kind": "TAG",
+      "tags": [
+        "mlqa_ar_ar",
+        "mlqa_ar_de",
+        "mlqa_ar_en",
+        "mlqa_ar_es",
+        "mlqa_ar_hi",
+        "mlqa_ar_vi",
+        "mlqa_ar_zh",
+        "mlqa_de_ar",
+        "mlqa_de_de",
+        "mlqa_de_en",
+        "mlqa_de_es",
+        "mlqa_de_hi",
+        "mlqa_de_vi",
+        "mlqa_de_zh",
+        "mlqa_en_ar",
+        "mlqa_en_de",
+        "mlqa_en_en",
+        "mlqa_en_es",
+        "mlqa_en_hi",
+        "mlqa_en_vi",
+        "mlqa_en_zh",
+        "mlqa_es_ar",
+        "mlqa_es_de",
+        "mlqa_es_en",
+        "mlqa_es_es",
+        "mlqa_es_hi",
+        "mlqa_es_vi",
+        "mlqa_es_zh",
+        "mlqa_hi_ar",
+        "mlqa_hi_de",
+        "mlqa_hi_en",
+        "mlqa_hi_es",
+        "mlqa_hi_hi",
+        "mlqa_hi_vi",
+        "mlqa_hi_zh",
+        "mlqa_vi_ar",
+        "mlqa_vi_de",
+        "mlqa_vi_en",
+        "mlqa_vi_es",
+        "mlqa_vi_hi",
+        "mlqa_vi_vi",
+        "mlqa_vi_zh",
+        "mlqa_zh_ar",
+        "mlqa_zh_de",
+        "mlqa_zh_en",
+        "mlqa_zh_es",
+        "mlqa_zh_hi",
+        "mlqa_zh_vi",
+        "mlqa_zh_zh"
+      ],
+      "yaml_path": null
     },
     "mlqa_ar_ar": {
       "kind": "TASK",
-      "tags": [],
+      "tags": [
+        "mlqa"
+      ],
       "yaml_path": "mlqa/mlqa_ar_ar.yaml"
     },
     "mlqa_ar_de": {
       "kind": "TASK",
-      "tags": [],
+      "tags": [
+        "mlqa"
+      ],
       "yaml_path": "mlqa/mlqa_ar_de.yaml"
     },
     "mlqa_ar_en": {
       "kind": "TASK",
-      "tags": [],
+      "tags": [
+        "mlqa"
+      ],
       "yaml_path": "mlqa/mlqa_ar_en.yaml"
     },
     "mlqa_ar_es": {
       "kind": "TASK",
-      "tags": [],
+      "tags": [
+        "mlqa"
+      ],
       "yaml_path": "mlqa/mlqa_ar_es.yaml"
     },
     "mlqa_ar_hi": {
       "kind": "TASK",
-      "tags": [],
+      "tags": [
+        "mlqa"
+      ],
       "yaml_path": "mlqa/mlqa_ar_hi.yaml"
     },
     "mlqa_ar_vi": {
       "kind": "TASK",
-      "tags": [],
+      "tags": [
+        "mlqa"
+      ],
       "yaml_path": "mlqa/mlqa_ar_vi.yaml"
     },
     "mlqa_ar_zh": {
       "kind": "TASK",
-      "tags": [],
+      "tags": [
+        "mlqa"
+      ],
       "yaml_path": "mlqa/mlqa_ar_zh.yaml"
     },
     "mlqa_de_ar": {
       "kind": "TASK",
-      "tags": [],
+      "tags": [
+        "mlqa"
+      ],
       "yaml_path": "mlqa/mlqa_de_ar.yaml"
     },
     "mlqa_de_de": {
       "kind": "TASK",
-      "tags": [],
+      "tags": [
+        "mlqa"
+      ],
       "yaml_path": "mlqa/mlqa_de_de.yaml"
     },
     "mlqa_de_en": {
       "kind": "TASK",
-      "tags": [],
+      "tags": [
+        "mlqa"
+      ],
       "yaml_path": "mlqa/mlqa_de_en.yaml"
     },
     "mlqa_de_es": {
       "kind": "TASK",
-      "tags": [],
+      "tags": [
+        "mlqa"
+      ],
       "yaml_path": "mlqa/mlqa_de_es.yaml"
     },
     "mlqa_de_hi": {
       "kind": "TASK",
-      "tags": [],
+      "tags": [
+        "mlqa"
+      ],
       "yaml_path": "mlqa/mlqa_de_hi.yaml"
     },
     "mlqa_de_vi": {
       "kind": "TASK",
-      "tags": [],
+      "tags": [
+        "mlqa"
+      ],
       "yaml_path": "mlqa/mlqa_de_vi.yaml"
     },
     "mlqa_de_zh": {
       "kind": "TASK",
-      "tags": [],
+      "tags": [
+        "mlqa"
+      ],
       "yaml_path": "mlqa/mlqa_de_zh.yaml"
     },
     "mlqa_en_ar": {
       "kind": "TASK",
-      "tags": [],
+      "tags": [
+        "mlqa"
+      ],
       "yaml_path": "mlqa/mlqa_en_ar.yaml"
     },
     "mlqa_en_de": {
       "kind": "TASK",
-      "tags": [],
+      "tags": [
+        "mlqa"
+      ],
       "yaml_path": "mlqa/mlqa_en_de.yaml"
     },
     "mlqa_en_en": {
       "kind": "TASK",
-      "tags": [],
+      "tags": [
+        "mlqa"
+      ],
       "yaml_path": "mlqa/mlqa_en_en.yaml"
     },
     "mlqa_en_es": {
       "kind": "TASK",
-      "tags": [],
+      "tags": [
+        "mlqa"
+      ],
       "yaml_path": "mlqa/mlqa_en_es.yaml"
     },
     "mlqa_en_hi": {
       "kind": "TASK",
-      "tags": [],
+      "tags": [
+        "mlqa"
+      ],
       "yaml_path": "mlqa/mlqa_en_hi.yaml"
     },
     "mlqa_en_vi": {
       "kind": "TASK",
-      "tags": [],
+      "tags": [
+        "mlqa"
+      ],
       "yaml_path": "mlqa/mlqa_en_vi.yaml"
     },
     "mlqa_en_zh": {
       "kind": "TASK",
-      "tags": [],
+      "tags": [
+        "mlqa"
+      ],
       "yaml_path": "mlqa/mlqa_en_zh.yaml"
     },
     "mlqa_es_ar": {
       "kind": "TASK",
-      "tags": [],
+      "tags": [
+        "mlqa"
+      ],
       "yaml_path": "mlqa/mlqa_es_ar.yaml"
     },
     "mlqa_es_de": {
       "kind": "TASK",
-      "tags": [],
+      "tags": [
+        "mlqa"
+      ],
       "yaml_path": "mlqa/mlqa_es_de.yaml"
     },
     "mlqa_es_en": {
       "kind": "TASK",
-      "tags": [],
+      "tags": [
+        "mlqa"
+      ],
       "yaml_path": "mlqa/mlqa_es_en.yaml"
     },
     "mlqa_es_es": {
       "kind": "TASK",
-      "tags": [],
+      "tags": [
+        "mlqa"
+      ],
       "yaml_path": "mlqa/mlqa_es_es.yaml"
     },
     "mlqa_es_hi": {
       "kind": "TASK",
-      "tags": [],
+      "tags": [
+        "mlqa"
+      ],
       "yaml_path": "mlqa/mlqa_es_hi.yaml"
     },
     "mlqa_es_vi": {
       "kind": "TASK",
-      "tags": [],
+      "tags": [
+        "mlqa"
+      ],
       "yaml_path": "mlqa/mlqa_es_vi.yaml"
     },
     "mlqa_es_zh": {
       "kind": "TASK",
-      "tags": [],
+      "tags": [
+        "mlqa"
+      ],
       "yaml_path": "mlqa/mlqa_es_zh.yaml"
     },
     "mlqa_hi_ar": {
       "kind": "TASK",
-      "tags": [],
+      "tags": [
+        "mlqa"
+      ],
       "yaml_path": "mlqa/mlqa_hi_ar.yaml"
     },
     "mlqa_hi_de": {
       "kind": "TASK",
-      "tags": [],
+      "tags": [
+        "mlqa"
+      ],
       "yaml_path": "mlqa/mlqa_hi_de.yaml"
     },
     "mlqa_hi_en": {
       "kind": "TASK",
-      "tags": [],
+      "tags": [
+        "mlqa"
+      ],
       "yaml_path": "mlqa/mlqa_hi_en.yaml"
     },
     "mlqa_hi_es": {
       "kind": "TASK",
-      "tags": [],
+      "tags": [
+        "mlqa"
+      ],
       "yaml_path": "mlqa/mlqa_hi_es.yaml"
     },
     "mlqa_hi_hi": {
       "kind": "TASK",
-      "tags": [],
+      "tags": [
+        "mlqa"
+      ],
       "yaml_path": "mlqa/mlqa_hi_hi.yaml"
     },
     "mlqa_hi_vi": {
       "kind": "TASK",
-      "tags": [],
+      "tags": [
+        "mlqa"
+      ],
       "yaml_path": "mlqa/mlqa_hi_vi.yaml"
     },
     "mlqa_hi_zh": {
       "kind": "TASK",
-      "tags": [],
+      "tags": [
+        "mlqa"
+      ],
       "yaml_path": "mlqa/mlqa_hi_zh.yaml"
     },
     "mlqa_vi_ar": {
       "kind": "TASK",
-      "tags": [],
+      "tags": [
+        "mlqa"
+      ],
       "yaml_path": "mlqa/mlqa_vi_ar.yaml"
     },
     "mlqa_vi_de": {
       "kind": "TASK",
-      "tags": [],
+      "tags": [
+        "mlqa"
+      ],
       "yaml_path": "mlqa/mlqa_vi_de.yaml"
     },
     "mlqa_vi_en": {
       "kind": "TASK",
-      "tags": [],
+      "tags": [
+        "mlqa"
+      ],
       "yaml_path": "mlqa/mlqa_vi_en.yaml"
     },
     "mlqa_vi_es": {
       "kind": "TASK",
-      "tags": [],
+      "tags": [
+        "mlqa"
+      ],
       "yaml_path": "mlqa/mlqa_vi_es.yaml"
     },
     "mlqa_vi_hi": {
       "kind": "TASK",
-      "tags": [],
+      "tags": [
+        "mlqa"
+      ],
       "yaml_path": "mlqa/mlqa_vi_hi.yaml"
     },
     "mlqa_vi_vi": {
       "kind": "TASK",
-      "tags": [],
+      "tags": [
+        "mlqa"
+      ],
       "yaml_path": "mlqa/mlqa_vi_vi.yaml"
     },
     "mlqa_vi_zh": {
       "kind": "TASK",
-      "tags": [],
+      "tags": [
+        "mlqa"
+      ],
       "yaml_path": "mlqa/mlqa_vi_zh.yaml"
     },
     "mlqa_zh_ar": {
       "kind": "TASK",
-      "tags": [],
+      "tags": [
+        "mlqa"
+      ],
       "yaml_path": "mlqa/mlqa_zh_ar.yaml"
     },
     "mlqa_zh_de": {
       "kind": "TASK",
-      "tags": [],
+      "tags": [
+        "mlqa"
+      ],
       "yaml_path": "mlqa/mlqa_zh_de.yaml"
     },
     "mlqa_zh_en": {
       "kind": "TASK",
-      "tags": [],
+      "tags": [
+        "mlqa"
+      ],
       "yaml_path": "mlqa/mlqa_zh_en.yaml"
     },
     "mlqa_zh_es": {
       "kind": "TASK",
-      "tags": [],
+      "tags": [
+        "mlqa"
+      ],
       "yaml_path": "mlqa/mlqa_zh_es.yaml"
     },
     "mlqa_zh_hi": {
       "kind": "TASK",
-      "tags": [],
+      "tags": [
+        "mlqa"
+      ],
       "yaml_path": "mlqa/mlqa_zh_hi.yaml"
     },
     "mlqa_zh_vi": {
       "kind": "TASK",
-      "tags": [],
+      "tags": [
+        "mlqa"
+      ],
       "yaml_path": "mlqa/mlqa_zh_vi.yaml"
     },
     "mlqa_zh_zh": {
       "kind": "TASK",
-      "tags": [],
+      "tags": [
+        "mlqa"
+      ],
       "yaml_path": "mlqa/mlqa_zh_zh.yaml"
     },
     "mmlu": {
@@ -113566,6 +114333,21 @@
       ],
       "yaml_path": "spanish_bench/phrases_es/phrases_va-es.yaml"
     },
+    "physics_gre_additional_multiple_choice": {
+      "kind": "TASK",
+      "tags": [],
+      "yaml_path": "physics_gre/physics_gre_additional.yaml"
+    },
+    "physics_gre_all_multiple_choice": {
+      "kind": "TASK",
+      "tags": [],
+      "yaml_path": "physics_gre/physics_gre_all.yaml"
+    },
+    "physics_gre_multiple_choice": {
+      "kind": "TASK",
+      "tags": [],
+      "yaml_path": "physics_gre/physics_gre.yaml"
+    },
     "pile_10k": {
       "kind": "TASK",
       "tags": [],
@@ -114832,6 +115614,26 @@
       "kind": "TASK",
       "tags": [],
       "yaml_path": "pubmedqa/pubmedqa.yaml"
+    },
+    "putnam_axiom": {
+      "kind": "TASK",
+      "tags": [],
+      "yaml_path": "putnam_axiom/putnam_axiom.yaml"
+    },
+    "putnam_axiom_original": {
+      "kind": "TASK",
+      "tags": [],
+      "yaml_path": "putnam_axiom/putnam_axiom_original.yaml"
+    },
+    "putnam_axiom_variations": {
+      "kind": "TASK",
+      "tags": [],
+      "yaml_path": "putnam_axiom/putnam_axiom_variations.yaml"
+    },
+    "putnam_axiom_variations_org": {
+      "kind": "TASK",
+      "tags": [],
+      "yaml_path": "putnam_axiom/putnam_axiom_variations_org.yaml"
     },
     "pythia": {
       "kind": "GROUP",
@@ -119995,6 +120797,11 @@
       "tags": [],
       "yaml_path": "catalan_bench/teca.yaml"
     },
+    "terretaqa": {
+      "kind": "TASK",
+      "tags": [],
+      "yaml_path": "catalan_bench/terretaqa.yaml"
+    },
     "tinyArc": {
       "kind": "TASK",
       "tags": [],
@@ -122668,6 +123475,84 @@
       ],
       "yaml_path": "turkishmmlu/config/Turkish_Language_and_Literature.yaml"
     },
+    "tydiqa_goldp": {
+      "kind": "TAG",
+      "tags": [
+        "tydiqa_goldp_ar",
+        "tydiqa_goldp_bn",
+        "tydiqa_goldp_en",
+        "tydiqa_goldp_fi",
+        "tydiqa_goldp_id",
+        "tydiqa_goldp_ko",
+        "tydiqa_goldp_ru",
+        "tydiqa_goldp_sw",
+        "tydiqa_goldp_te"
+      ],
+      "yaml_path": null
+    },
+    "tydiqa_goldp_ar": {
+      "kind": "TASK",
+      "tags": [
+        "tydiqa_goldp"
+      ],
+      "yaml_path": "tydiqa/tydiqa_goldp_ar.yaml"
+    },
+    "tydiqa_goldp_bn": {
+      "kind": "TASK",
+      "tags": [
+        "tydiqa_goldp"
+      ],
+      "yaml_path": "tydiqa/tydiqa_goldp_bn.yaml"
+    },
+    "tydiqa_goldp_en": {
+      "kind": "TASK",
+      "tags": [
+        "tydiqa_goldp"
+      ],
+      "yaml_path": "tydiqa/tydiqa_goldp_en.yaml"
+    },
+    "tydiqa_goldp_fi": {
+      "kind": "TASK",
+      "tags": [
+        "tydiqa_goldp"
+      ],
+      "yaml_path": "tydiqa/tydiqa_goldp_fi.yaml"
+    },
+    "tydiqa_goldp_id": {
+      "kind": "TASK",
+      "tags": [
+        "tydiqa_goldp"
+      ],
+      "yaml_path": "tydiqa/tydiqa_goldp_id.yaml"
+    },
+    "tydiqa_goldp_ko": {
+      "kind": "TASK",
+      "tags": [
+        "tydiqa_goldp"
+      ],
+      "yaml_path": "tydiqa/tydiqa_goldp_ko.yaml"
+    },
+    "tydiqa_goldp_ru": {
+      "kind": "TASK",
+      "tags": [
+        "tydiqa_goldp"
+      ],
+      "yaml_path": "tydiqa/tydiqa_goldp_ru.yaml"
+    },
+    "tydiqa_goldp_sw": {
+      "kind": "TASK",
+      "tags": [
+        "tydiqa_goldp"
+      ],
+      "yaml_path": "tydiqa/tydiqa_goldp_sw.yaml"
+    },
+    "tydiqa_goldp_te": {
+      "kind": "TASK",
+      "tags": [
+        "tydiqa_goldp"
+      ],
+      "yaml_path": "tydiqa/tydiqa_goldp_te.yaml"
+    },
     "uhura-arc-easy_am_prompt_1": {
       "kind": "TASK",
       "tags": [
@@ -123094,7 +123979,7 @@
     "uncheatable_eval": {
       "kind": "GROUP",
       "tags": [],
-      "yaml_path": "uncheatable_eval/_uncheatable_eval.yaml"
+      "yaml_path": "uncheatable_eval/uncheatable_eval.yaml"
     },
     "uncheatable_eval_ao3_english": {
       "kind": "TASK",
@@ -126188,6 +127073,6 @@
       "yaml_path": "zhoblimp/you_yige.yaml"
     }
   },
-  "entry_count": 17159,
+  "entry_count": 17273,
   "schema_version": 1
 }

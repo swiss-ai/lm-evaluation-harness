@@ -197,8 +197,12 @@ def handle_arg_string(arg):
 
 
 def handle_non_serializable(o):
-    if isinstance(o, (np.int64, np.int32)):
+    if isinstance(o, np.bool_):
+        return bool(o)
+    elif isinstance(o, np.integer):
         return int(o)
+    elif isinstance(o, np.floating):
+        return float(o)
     elif isinstance(o, set):
         return list(o)
     else:
@@ -260,7 +264,7 @@ def pattern_match(patterns, source_list):
     for pattern in patterns:
         for matching in fnmatch.filter(source_list, pattern):
             task_names.add(matching)
-    return sorted(list(task_names))
+    return sorted(list(task_names))  # noqa: C414
 
 
 def softmax(x) -> np.ndarray:
@@ -499,11 +503,12 @@ def make_table(result_dict, column: str = "results", sort_results: bool = False)
 
     # Build depth map and hierarchical key ordering from group_subtasks
     group_subtasks = result_dict.get("group_subtasks", {})
+    n_shot = result_dict.get("n-shot", {})
     depth_map, hierarchical_keys = _build_hierarchy_info(
         group_subtasks, set(result_dict[column].keys())
     )
 
-    if sort_results:  # noqa: SIM108
+    if sort_results:
         # sort entries alphabetically by task or group name.
         # NOTE: we default here to false, because order matters for multi-level table printing a la mmlu.
         # sorting here would mess that up
@@ -513,7 +518,7 @@ def make_table(result_dict, column: str = "results", sort_results: bool = False)
     for k in keys:
         dic = dict(result_dict[column][k])  # copy — don't mutate original
         version = result_dict["versions"].get(k, "    N/A")
-        n = str(result_dict.get("n-shot", " ").get(k, " "))
+        n = str(n_shot.get(k, " "))
         higher_is_better = result_dict.get("higher_is_better", {}).get(k, {})
 
         display_name = dic.pop("alias", k)
@@ -808,7 +813,7 @@ class RemoteTokenizer:
         resp = self._request_with_retries("POST", url, json=payload)
         tokens = resp.json().get("tokens")
         if not isinstance(tokens, list):
-            raise RuntimeError("Malformed response from /tokenize endpoint.")
+            raise RuntimeError("Malformed response from /tokenize endpoint.")  # noqa: TRY004
         return tokens
 
     def decode(self, tokens: list[int]) -> str:
@@ -817,7 +822,7 @@ class RemoteTokenizer:
         resp = self._request_with_retries("POST", url, json=payload)
         prompt = resp.json().get("prompt")
         if not isinstance(prompt, str):
-            raise RuntimeError("Malformed response from /detokenize endpoint.")
+            raise RuntimeError("Malformed response from /detokenize endpoint.")  # noqa: TRY004
         return prompt
 
     def batch_decode(self, tokens_list: list[list[int]]) -> list[str]:

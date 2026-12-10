@@ -212,7 +212,7 @@ class MultiChoiceRegexFilter(RegexFilter):
                 # Collect choices from keys like choice_a, choice_b, choice_c, option_a, option_b, etc.
                 choices = []
                 for key in sorted(doc.keys()):
-                    if key.startswith("choice_") or key.startswith("option_"):
+                    if key.startswith("choice_") or key.startswith("option_"):  # noqa: PIE810
                         choices.append(doc[key])
 
             for c in choices:
@@ -224,7 +224,13 @@ class MultiChoiceRegexFilter(RegexFilter):
                 without_paren_to_target[next_alpha] = f"({next_alpha})"
 
                 next_alpha = chr(ord(next_alpha) + 1)
-            fallback_regex = re.compile("|".join(fallback_regexes))
+            # Sort branches longest-first so a choice whose text is a prefix of another
+            # choice can't shadow it: regex alternation is leftmost-wins, so without this
+            # "Guilty" would match inside "Guilty of Romance". choice_to_alpha is keyed by
+            # the choice text, so branch order does not affect the letter assignment.
+            fallback_regex = re.compile(
+                "|".join(sorted(fallback_regexes, key=len, reverse=True))
+            )
             without_paren_fallback_regex = "|".join(without_paren_fallback_regexes)
             without_paren_fallback_regex = re.compile(
                 rf":[\s]*({without_paren_fallback_regex})"
@@ -315,5 +321,5 @@ class OrderedRegexFilter(Filter):
                 filtered.append(match)
             return filtered
 
-        filtered_resps = list(map(lambda x: filter_set(x), resps))
+        filtered_resps = list(map(lambda x: filter_set(x), resps))  # noqa: C417
         return filtered_resps

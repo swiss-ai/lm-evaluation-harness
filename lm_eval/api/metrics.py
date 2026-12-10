@@ -122,7 +122,7 @@ def bleu(items):
 
     Higher is better
     """
-    refs = list(zip(*items))[0]
+    refs = list(zip(*items))[0]  # noqa: RUF015
     preds = list(zip(*items))[1]
     refs, preds = _sacreformat(refs, preds)
     return sacrebleu.corpus_bleu(preds, refs).score
@@ -130,17 +130,41 @@ def bleu(items):
 
 @register_aggregation("chrf")
 def chrf(items):
-    """chrF++ is a tool for automatic evaluation of machine translation output
-    based on character n-gram precision and recall enhanced with word n-grams.
+    """chrF is an evaluation metric for machine translation output based on
+    character n-gram precision and recall.
+
+    Computed with sacrebleu's defaults: char_order=6, word_order=0, beta=2.
+    For chrF++ (word_order=2), use the ``chrf++`` metric instead.
+
     Source: https://github.com/m-popovic/chrF
     Paper: https://www.aclweb.org/anthology/W15-3049.pdf
 
-    Higher is better  # TODO I think
+    Higher is better
     """
-    refs = list(zip(*items))[0]
+    refs = list(zip(*items))[0]  # noqa: RUF015
     preds = list(zip(*items))[1]
     refs, preds = _sacreformat(refs, preds)
     return sacrebleu.corpus_chrf(preds, refs).score
+
+
+@register_aggregation("chrf++")
+def chrfpp(items):
+    """chrF++ is chrF extended with word n-grams, for automatic evaluation of
+    machine translation output.
+
+    Computed with word_order=2 and sacrebleu's remaining defaults:
+    char_order=6, beta=2. For plain chrF (word_order=0), use the ``chrf``
+    metric instead.
+
+    Source: https://github.com/m-popovic/chrF
+    Paper: https://aclanthology.org/W17-4770.pdf
+
+    Higher is better
+    """
+    refs = list(zip(*items))[0]  # noqa: RUF015
+    preds = list(zip(*items))[1]
+    refs, preds = _sacreformat(refs, preds)
+    return sacrebleu.corpus_chrf(preds, refs, word_order=2).score
 
 
 @register_aggregation("ter")
@@ -153,7 +177,7 @@ def ter(items):
 
     Lower is better
     """
-    refs = list(zip(*items))[0]
+    refs = list(zip(*items))[0]  # noqa: RUF015
     preds = list(zip(*items))[1]
     refs, preds = _sacreformat(refs, preds)
     return sacrebleu.corpus_ter(preds, refs).score
@@ -162,11 +186,16 @@ def ter(items):
 @register_aggregation("brier_score")
 def brier_score(items):  # This is a passthrough function
     gold, predictions = list(zip(*items))
-    bs, num_class = np.array(predictions).shape
-
-    gold = list(gold)
-    gold_one_hot = np.eye(num_class)[gold]
-    return np.mean(np.sum((predictions - gold_one_hot) ** 2, axis=1))
+    # Docs may have different numbers of choices (e.g. ARC mixes 3-, 4- and
+    # 5-option questions), so score each doc against a one-hot vector of its
+    # own length instead of stacking everything into one rectangular array.
+    scores = []
+    for g, pred in zip(gold, predictions, strict=True):
+        pred = np.asarray(pred, dtype=float)
+        gold_one_hot = np.zeros(len(pred))
+        gold_one_hot[g] = 1.0
+        scores.append(np.sum((pred - gold_one_hot) ** 2))
+    return np.mean(scores)
 
 
 @register_metric(
@@ -400,8 +429,18 @@ def chrf_fn(items):  # This is a passthrough function
 
 
 @register_metric(
-    metric="ter",
+    metric="chrf++",
     higher_is_better=True,
+    output_type="generate_until",
+    aggregation="chrf++",
+)
+def chrfpp_fn(items):  # This is a passthrough function
+    return items
+
+
+@register_metric(
+    metric="ter",
+    higher_is_better=False,
     output_type="generate_until",
     aggregation="ter",
 )
@@ -418,7 +457,7 @@ def ter_fn(items):  # This is a passthrough function
 def acc_all(items):
     # Only count as correct if all answers are labeled correctly for each question
     question_scoring_dict = {}
-    preds = list(zip(*items))[0]
+    preds = list(zip(*items))[0]  # noqa: RUF015
     docs = list(zip(*items))[1]
 
     for doc, pred in zip(docs, preds):
@@ -441,7 +480,7 @@ def acc_all(items):
     aggregation="mean",
 )
 def degeneration(items):
-    gold, pred = items
+    gold, pred = items  # noqa: RUF059
     if isinstance(pred, list):
         if not pred:
             return 0.0
@@ -452,7 +491,7 @@ def degeneration(items):
 def acc_all_stderr(items):
     # Only count as correct if all answers are labeled correctly for each question
     question_scoring_dict = {}
-    preds = list(zip(*items))[0]
+    preds = list(zip(*items))[0]  # noqa: RUF015
     docs = list(zip(*items))[1]
 
     for doc, pred in zip(docs, preds):
@@ -603,7 +642,7 @@ def stderr_for_metric(
     """
     Return a function that estimates the standard error of `metric(xs)`.
 
-    * If `bootstrap_iters > 0` and the metric is in the pre-approved
+    * If `bootstrap_iters > 1` and the metric is in the pre-approved
       bootstrappable list, use `bootstrap_stderr` with that many draws.
     * If the metric has a closed-form SE (e.g. `mean`, `acc_all`), use it.
     * Otherwise, return `None`.
@@ -620,11 +659,12 @@ def stderr_for_metric(
         perplexity,
         bleu,
         chrf,
+        chrfpp,
         ter,
         nanmean,
     ]
 
-    if metric in bootstrappable:
+    if bootstrap_iters > 1 and metric in bootstrappable:
         return lambda x: bootstrap_stderr(metric, x, iters=bootstrap_iters)
 
     stderr = {mean: mean_stderr, acc_all: acc_all_stderr}
@@ -648,6 +688,17 @@ def pooled_sample_stderr(stderrs: list[float], sizes: list[int]):
     ) / (sum(sizes) - len(sizes))
 
     return np.sqrt(pooled_sample_var / sum(sizes))
+
+
+def unweighted_mean_stderr(stderrs: list[float]) -> float:
+    # Used to aggregate stderrs across subtasks in a group when we are NOT weighting
+    # by subtask size (weight_by_size=False), i.e. the group score is the simple
+    # unweighted mean of the k subtask means. For k independent subtask means,
+    # Var(mean) = (1 / k**2) * sum(se_i**2), so the stderr is sqrt(sum(se_i**2)) / k.
+    # (This coincides exactly with pooled_sample_stderr when all subtasks are the same
+    # size; it diverges only for unequal sizes, which is precisely the case the pooled
+    # formula mis-handles for an unweighted mean.)
+    return np.sqrt(sum(stderr**2 for stderr in stderrs)) / len(stderrs)
 
 
 def combined_sample_stderr(stderrs: list[float], sizes: list[int], metrics=None):

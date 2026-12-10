@@ -1,10 +1,63 @@
+import collections
 import re
+import string
 from itertools import product
+from types import SimpleNamespace
 
 import evaluate
-import transformers.data.metrics.squad_metrics as squad_metrics
 
 from lm_eval.utils import general_detokenize
+
+
+# SQuAD exact-match / F1, as in transformers' `data/metrics/squad_metrics.py`
+# (Apache-2.0, after the official SQuAD v2.0 script). transformers 5 removed that
+# module; the functions are copied unchanged so scores stay comparable.
+def _normalize_answer(s):
+    """Lower text and remove punctuation, articles and extra whitespace."""
+
+    def remove_articles(text):
+        regex = re.compile(r"\b(a|an|the)\b", re.UNICODE)
+        return re.sub(regex, " ", text)
+
+    def white_space_fix(text):
+        return " ".join(text.split())
+
+    def remove_punc(text):
+        exclude = set(string.punctuation)
+        return "".join(ch for ch in text if ch not in exclude)
+
+    def lower(text):
+        return text.lower()
+
+    return white_space_fix(remove_articles(remove_punc(lower(s))))
+
+
+def _get_tokens(s):
+    if not s:
+        return []
+    return _normalize_answer(s).split()
+
+
+def _compute_exact(a_gold, a_pred):
+    return int(_normalize_answer(a_gold) == _normalize_answer(a_pred))
+
+
+def _compute_f1(a_gold, a_pred):
+    gold_toks = _get_tokens(a_gold)
+    pred_toks = _get_tokens(a_pred)
+    common = collections.Counter(gold_toks) & collections.Counter(pred_toks)
+    num_same = sum(common.values())
+    if len(gold_toks) == 0 or len(pred_toks) == 0:
+        # If either is no-answer, then F1 is 1 if they agree, 0 otherwise
+        return int(gold_toks == pred_toks)
+    if num_same == 0:
+        return 0
+    precision = 1.0 * num_same / len(pred_toks)
+    recall = 1.0 * num_same / len(gold_toks)
+    return (2 * precision * recall) / (precision + recall)
+
+
+squad_metrics = SimpleNamespace(compute_exact=_compute_exact, compute_f1=_compute_f1)
 
 
 def lowercase_first_letter(text):
@@ -41,7 +94,7 @@ def process_results_coqcat(doc, results):
     answers = [doc["answers"]["input_text"][turn_id - 1]]
     additional_answers_list = doc.get("additional_answers")
     if additional_answers_list:
-        for _key, additional_answers in additional_answers_list.items():
+        for _key, additional_answers in additional_answers_list.items():  # noqa: PERF102
             if additional_answers["input_text"][turn_id - 1].lower() not in map(
                 str.lower, answers
             ):
@@ -137,7 +190,7 @@ def rouge1_agg(items):
     """
     Higher is better
     """
-    refs = list(zip(*items))[0]
+    refs = list(zip(*items))[0]  # noqa: RUF015
     preds = list(zip(*items))[1]
     rouge_scorer = evaluate.load("rouge")
     return rouge_scorer.compute(predictions=preds, references=refs)["rouge1"]

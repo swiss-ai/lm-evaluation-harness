@@ -3,12 +3,13 @@ Tests for evaluator_utils.py — utility functions used by the evaluation pipeli
 """
 
 import logging
+import math
 from typing import Any
 
 import pytest
 
 from lm_eval.api.group import AggMetricConfig, Group
-from lm_eval.api.metrics import mean
+from lm_eval.api.metrics import mean, perplexity
 from lm_eval.api.task import Task
 from lm_eval.evaluator_utils import (
     EvalAcc,
@@ -211,6 +212,78 @@ class TestComputeTaskAggregations:
         # len(items) <= 1 → "N/A"
         assert metrics["acc_stderr,none"] == "N/A"
 
+    def test_stderr_with_one_bootstrap_iteration(self, monkeypatch):
+        monkeypatch.setenv("DISABLE_MULTIPROC", "1")
+        task = self._task({"perplexity": perplexity, "acc": mean})
+        raw = {("perplexity", "none"): [-1.0, -3.0], ("acc", "none"): [1, 0]}
+
+        metrics, _ = _compute_task_aggregations(task, raw, bootstrap_iters=1)
+
+        assert metrics["perplexity,none"] == pytest.approx(math.exp(2))
+        assert metrics["perplexity_stderr,none"] == "N/A"
+        assert metrics["acc_stderr,none"] == pytest.approx(0.5)
+
+    def test_sample_count_does_not_depend_on_metric_order(self):
+        # Three documents were scored for acc; only one of them also produced f1,
+        # which is what a task does when a sample is unscorable for one metric
+        # (a refusal, an unparsable answer, an empty extraction).
+        task = MockEvalTask("t", agg={"acc": mean, "f1": mean})
+        acc_first = {("acc", "none"): [1.0, 0.0, 1.0], ("f1", "none"): [0.5]}
+        f1_first = {("f1", "none"): [0.5], ("acc", "none"): [1.0, 0.0, 1.0]}
+
+        _, count_acc_first = _compute_task_aggregations(
+            task, acc_first, bootstrap_iters=0
+        )
+        _, count_f1_first = _compute_task_aggregations(
+            task, f1_first, bootstrap_iters=0
+        )
+
+        assert count_acc_first == count_f1_first
+        assert count_acc_first == 3
+
+    def test_sample_count_unchanged_when_metrics_agree(self):
+        # The common case: every document produced every metric. The count is
+        # that shared length, exactly as before.
+        task = MockEvalTask("t", agg={"acc": mean, "f1": mean})
+        raw = {("acc", "none"): [1.0, 0.0], ("f1", "none"): [0.5, 0.25]}
+        _, count = _compute_task_aggregations(task, raw, bootstrap_iters=0)
+        assert count == 2
+
+    def test_warns_when_metric_counts_differ(self, caplog):
+        # acc scored three documents, f1 only one. The single reported count
+        # cannot describe both, so the discrepancy is logged.
+        task = MockEvalTask("t", agg={"acc": mean, "f1": mean})
+        raw = {("acc", "none"): [1.0, 0.0, 1.0], ("f1", "none"): [0.5]}
+
+        with caplog.at_level(logging.WARNING):
+            _compute_task_aggregations(task, raw, bootstrap_iters=0)
+
+        warnings = [
+            r.message
+            for r in caplog.records
+            if "not scored on the same number of documents" in r.message
+        ]
+        assert len(warnings) == 1
+        # The per-metric counts are named, not just the fact that they differ.
+        assert "acc,none=3" in warnings[0]
+        assert "f1,none=1" in warnings[0]
+        # The downstream consequence is named too: Group.aggregate weights this
+        # task by the single reported count, over-weighting f1's one document.
+        assert "over-weighted" in warnings[0]
+
+    def test_no_warning_when_metric_counts_agree(self, caplog):
+        # The common case must stay quiet, or the warning is noise.
+        task = MockEvalTask("t", agg={"acc": mean, "f1": mean})
+        raw = {("acc", "none"): [1.0, 0.0], ("f1", "none"): [0.5, 0.25]}
+
+        with caplog.at_level(logging.WARNING):
+            _compute_task_aggregations(task, raw, bootstrap_iters=0)
+
+        assert not any(
+            "not scored on the same number of documents" in r.message
+            for r in caplog.records
+        )
+
     def test_fallback_to_mean_for_unknown_metric(self):
         # Task has no aggregation for "custom_metric"
         task = MockEvalTask("t", agg={})
@@ -255,7 +328,7 @@ class TestCollectResults:
         return task, make_result_acc(task, raw, logged_samples=["s1", "s2"])
 
     def test_single_task_basic_collection(self):
-        task, acc = self._simple_acc()
+        task, acc = self._simple_acc()  # noqa: RUF059
         result = _collect_results({"my_task": acc}, bootstrap_iters=0)
         assert "my_task" in result.metrics
         m = result.metrics["my_task"]
@@ -264,7 +337,7 @@ class TestCollectResults:
         assert m["sample_len"] == 4
 
     def test_alias_from_task_config(self):
-        task, acc = self._simple_acc()
+        task, acc = self._simple_acc()  # noqa: RUF059
         result = _collect_results({"my_task": acc}, bootstrap_iters=0)
         assert result.metrics["my_task"]["alias"] == "My Task"
 
@@ -281,27 +354,27 @@ class TestCollectResults:
         assert result.configs["my_task"] == task.dump_config()
 
     def test_versions_populated(self):
-        task, acc = self._simple_acc()
+        task, acc = self._simple_acc()  # noqa: RUF059
         result = _collect_results({"my_task": acc}, bootstrap_iters=0)
         assert result.versions["my_task"] == 1
 
     def test_num_fewshot_populated(self):
-        task, acc = self._simple_acc()
+        task, acc = self._simple_acc()  # noqa: RUF059
         result = _collect_results({"my_task": acc}, bootstrap_iters=0)
         assert result.num_fewshot["my_task"] == 5
 
     def test_higher_is_better_populated(self):
-        task, acc = self._simple_acc()
+        task, acc = self._simple_acc()  # noqa: RUF059
         result = _collect_results({"my_task": acc}, bootstrap_iters=0)
         assert result.higher_is_better["my_task"] == {"acc": True}
 
     def test_samples_populated(self):
-        task, acc = self._simple_acc()
+        task, acc = self._simple_acc()  # noqa: RUF059
         result = _collect_results({"my_task": acc}, bootstrap_iters=0)
         assert result.samples["my_task"] == ["s1", "s2"]
 
     def test_groups_stored(self):
-        task, acc = self._simple_acc()
+        task, acc = self._simple_acc()  # noqa: RUF059
         g = Group(name="grp")
         result = _collect_results(
             {"my_task": acc}, groups={"grp": g}, bootstrap_iters=0
@@ -309,7 +382,7 @@ class TestCollectResults:
         assert result.groups == {"grp": g}
 
     def test_groups_default_to_empty(self):
-        task, acc = self._simple_acc()
+        task, acc = self._simple_acc()  # noqa: RUF059
         result = _collect_results({"my_task": acc}, groups=None, bootstrap_iters=0)
         assert result.groups == {}
 
