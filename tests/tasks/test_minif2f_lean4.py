@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import hashlib
+import http.server
 import importlib.util
 import io
 import json
 import math
 import re
 import sys
+import threading
 import time
 import types
 import urllib.error
@@ -715,3 +717,120 @@ def test_gym_compat_axiom_server_error_counts_in_sample_server_error():
     verdicts = [SampleVerdict(False, "failed", False, "axiom_check_server_error")]
     metrics = utils.compute_dual_metrics(verdicts)
     assert metrics["sample_server_error"] == 1.0
+
+
+def test_smoke_test_verifier_end_to_end_over_http(monkeypatch):
+    """Run scripts/minif2f_lean4/smoke_test_verifier.py against a real localhost HTTP server."""
+    script_path = (
+        Path(__file__).resolve().parents[2]
+        / "scripts"
+        / "minif2f_lean4"
+        / "smoke_test_verifier.py"
+    )
+    spec = importlib.util.spec_from_file_location("_minif2f_smoke_script", script_path)
+    assert spec is not None and spec.loader is not None
+    smoke = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(smoke)
+
+    expected_auth = "smoke-123"
+    received_codes: list[str] = []
+
+    class _MockKiminaHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args):
+            del fmt, args
+
+        def do_POST(self):
+            if self.path != "/api/check":
+                self.send_error(404)
+                return
+            if self.headers.get("Authorization") != f"Bearer {expected_auth}":
+                self.send_error(401)
+                return
+            length = int(self.headers.get("Content-Length", "0"))
+            payload = json.loads(self.rfile.read(length).decode("utf-8"))
+            snippet = payload["snippets"][0]
+            code = snippet["code"]
+            received_codes.append(code)
+
+            if "collectAxioms" in code:
+                marker = re.search(r"statement-ok-[0-9a-f]+", code).group(0)
+                body = {
+                    "results": [
+                        {
+                            "response": {
+                                "env": 1,
+                                "messages": [
+                                    {
+                                        "severity": "info",
+                                        "data": f"{marker} propext Classical.choice",
+                                    }
+                                ],
+                            }
+                        }
+                    ]
+                }
+            elif "sorry" in code or "admit" in code:
+                messages = []
+                if "trace" in code:
+                    messages.append({"severity": "info", "data": "x" * 1200})
+                messages.append(
+                    {"severity": "warning", "data": "declaration uses 'sorry'"}
+                )
+                body = {
+                    "results": [
+                        {
+                            "response": {
+                                "env": 1,
+                                "sorries": [{"pos": {"line": 10, "column": 2}}],
+                                "messages": messages,
+                            }
+                        }
+                    ]
+                }
+            elif "norm_num" in code and (
+                "exact smoke_helper" not in code or "lemma smoke_helper" in code
+            ):
+                body = {"results": [{"response": {"env": 1, "messages": []}}]}
+            else:
+                body = {
+                    "results": [
+                        {
+                            "response": {
+                                "env": 1,
+                                "messages": [
+                                    {"severity": "error", "data": "unknown identifier"}
+                                ],
+                            }
+                        }
+                    ]
+                }
+
+            encoded = json.dumps(body).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(encoded)))
+            self.end_headers()
+            self.wfile.write(encoded)
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _MockKiminaHandler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        monkeypatch.setenv("KIMINA_URL", f"http://127.0.0.1:{port}")
+        monkeypatch.setenv("KIMINA_API_KEY", expected_auth)
+        assert smoke.main() == 0
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+    for forbidden in (
+        "sorryAx",
+        "native_decide",
+        "run_tac",
+        "by_elab",
+        "macro_rules",
+        "axiom smoke_cheat",
+    ):
+        assert all(forbidden not in code for code in received_codes), forbidden
