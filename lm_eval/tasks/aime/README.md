@@ -38,6 +38,14 @@ The metric and regexes used are taken from the implementation of GSM8K, given th
   publisher = {Huggingface},
   url = {https://huggingface.co/datasets/math-ai/aime25}
 }
+
+@dataset{aime_2026,
+  author = {math-ai},
+  title = {AIME Problem Set 2026},
+  year = {2026},
+  publisher = {Huggingface},
+  url = {https://huggingface.co/datasets/math-ai/aime26}
+}
 ```
 
 ### Groups, Tags, and Tasks
@@ -53,6 +61,8 @@ The metric and regexes used are taken from the implementation of GSM8K, given th
 * `aime24_think`: `aime24` with the DAPO prompt (BytedTsinghua-SIA/AIME-2024): the model is asked to end with an "Answer: $Answer" line
 * `aime25`: `AIME 2025 problems`
 * `aime25_think`: `aime25` with the same DAPO prompt as `aime24_think`
+* `aime26`: `AIME 2026 problems`
+* `aime26_think`: `aime26` with the same DAPO prompt as `aime24_think`
 
 ### Checklist
 
