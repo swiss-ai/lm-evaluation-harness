@@ -12875,6 +12875,20 @@
       ],
       "yaml_path": "aime/aime25_think.yaml"
     },
+    "aime26": {
+      "kind": "TASK",
+      "tags": [
+        "math_word_problems"
+      ],
+      "yaml_path": "aime/aime26.yaml"
+    },
+    "aime26_think": {
+      "kind": "TASK",
+      "tags": [
+        "math_word_problems"
+      ],
+      "yaml_path": "aime/aime26_think.yaml"
+    },
     "alpaca_eval": {
       "kind": "TASK",
       "tags": [],
@@ -76831,6 +76845,8 @@
         "aime24_think",
         "aime25",
         "aime25_think",
+        "aime26",
+        "aime26_think",
         "gsm8k",
         "gsm8k_cot",
         "gsm8k_cot_zeroshot",
@@ -127073,6 +127089,6 @@
       "yaml_path": "zhoblimp/you_yige.yaml"
     }
   },
-  "entry_count": 17273,
+  "entry_count": 17275,
   "schema_version": 1
 }

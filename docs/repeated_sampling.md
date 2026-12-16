@@ -265,7 +265,7 @@ rebuilds them.
 Some tasks generated several samples before repeat scoring existed and score
 them with their own filters or metrics:
 
-- `aime24` and `aime25`: `repeats: 8` with score-first, mean@8, maj@8 and pass@8
+- `aime24`, `aime25`, and `aime26`: `repeats: 8` with score-first, mean@8, maj@8 and pass@8
   filters.
 - `humaneval` and the tasks that include it, such as `humaneval_instruct`:
   `repeats: 20`, with pass@1 and pass@10 from the task's own metric.
