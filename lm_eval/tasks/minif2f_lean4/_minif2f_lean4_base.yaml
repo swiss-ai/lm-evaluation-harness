@@ -43,7 +43,7 @@ metric_list:
   - metric: sample_success
     aggregation: mean
     higher_is_better: true
-  # Historical Method 1 parity metrics (pre-0012 NeMo-Gym app.py + 1000-char truncation)
+  # Legacy pre-0012 proof extraction with hardened verification (statement + axiom check)
   - metric: pass_at_1_gym_compat
     aggregation: mean
     higher_is_better: true

@@ -11,10 +11,13 @@ Supports two verdicts side by side on every model completion:
   Model code may not extend Lean's syntax or run metaprograms, and the proved
   theorem must have the same type as the dataset statement elaborated before
   any model code.
-- ``gym_compat`` (historical Method 1 parity): reproduces pre-0012 NeMo-Gym
-  ``math_formal_lean`` (``app.py`` + ``kimina_lean_client.py`` with 1,000-char
-  output truncation and no axiom/forbidden-construct check) for apples-to-apples
-  comparison with historical GRPO runs (e.g. ``grpo200`` and Nov 18-19 ablations).
+- ``gym_compat`` (legacy proof extraction with hardened verification): uses
+  pre-0012 NeMo-Gym proof extraction (``clean_formal_generation_legacy`` +
+  ``extract_proof_only_legacy``) for comparison with historical GRPO runs
+  (e.g. ``grpo200`` and Nov 18-19 ablations), while applying the same
+  anti-cheat checks as ``strict`` (untruncated ``sorry`` detection,
+  missing-``env`` rejection, forbidden construct and syntax/metaprogramming
+  screening, and the statement + axiom check).
 """
 
 from __future__ import annotations
@@ -36,8 +39,6 @@ from typing import Any
 eval_logger = logging.getLogger(__name__)
 
 ALLOWED_AXIOMS = frozenset({"propext", "Classical.choice", "Quot.sound"})
-LEAN_FILE = "/lean4/my_project/Main.lean"
-GYM_MAX_OUTPUT_CHARACTERS = 1000
 RETRYABLE_HTTP_CODES = frozenset({408, 429, 499, 500, 502, 503, 504})
 SERVER_ERROR = "server_error"
 
@@ -75,7 +76,6 @@ _FORBIDDEN_META_RE = re.compile(
 )
 _CHAR_LITERAL_RE = re.compile(r"'(?:\\(?:x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|.)|[^'\\\n])'")
 _RAW_STRING_RE = re.compile(r'r(#*)".*?"\1', re.DOTALL)
-_SORRY_WORD_RE = re.compile(r"\bsorry\b", re.IGNORECASE)
 _SORRY_STRICT_RE = re.compile(r"\bsorry(?:Ax)?\b", re.IGNORECASE)
 
 
@@ -193,11 +193,20 @@ def extract_proof_only_legacy(lean_code: str) -> str:
     return "\n".join(proof_lines).rstrip()
 
 
-def build_proof_gym_compat(generation: str, header: str, formal_statement: str) -> str:
-    """Build a Lean 4 proof using exact pre-0012 NeMo-Gym logic."""
-    cleaned = clean_formal_generation_legacy(generation)
+def build_proof_gym_compat(
+    generation: str, header: str, formal_statement: str
+) -> tuple[str, str | None]:
+    """Build a Lean 4 proof with legacy extraction and hardened forbidden screening.
+
+    Returns ``(full_proof_code, forbidden_construct_or_none)``.
+    """
+    # Lean receives the comment-stripped code, the same text that is screened below.
+    # If stripping misreads something, Lean cannot see what the screen did not.
+    cleaned = _strip_lean_comments(clean_formal_generation_legacy(generation))
     proof_part = extract_proof_only_legacy(cleaned)
-    return header + formal_statement + proof_part
+    # Not stripped a second time: that could hide text which Lean will receive.
+    forbidden = _match_forbidden(proof_part)
+    return header + formal_statement + proof_part, forbidden
 
 
 # ---------------------------------------------------------------------------
@@ -537,46 +546,11 @@ def build_proof_strict(
 # ---------------------------------------------------------------------------
 
 
-def _truncate(text: str, limit: int) -> str:
-    return text[:limit] + "<output cut>" if len(text) > limit else text
-
-
 def evaluate_kimina_response_gym_compat(
-    result: dict[str, Any], max_output_characters: int = GYM_MAX_OUTPUT_CHARACTERS
+    result: dict[str, Any],
 ) -> tuple[bool, str]:
-    """Pre-0012 NeMo-Gym verdict (``to_sandbox_output`` + ``determine_proof_status``)."""
-    if result.get(SERVER_ERROR):
-        return False, SERVER_ERROR
-    error = result.get("error")
-    if error:
-        status = "timeout" if "timed out" in str(error) else "error"
-        return False, status
-
-    response = result.get("response") or {}
-    if "message" in response:
-        return False, "error"
-
-    lines = []
-    has_error = False
-    for message in response.get("messages") or []:
-        severity = message.get("severity", "info")
-        has_error = has_error or severity == "error"
-        pos = message.get("pos") or {}
-        lines.append(
-            f"{LEAN_FILE}:{pos.get('line', 0)}:{pos.get('column', 0)}: "
-            f"{severity}: {message.get('data', '')}"
-        )
-    stdout = "\n".join(lines) + ("\n" if lines else "")
-    if response.get("sorries") and "sorry" not in stdout:
-        stdout += f"{LEAN_FILE}:0:0: warning: declaration uses 'sorry'\n"
-
-    if has_error:
-        return False, "failed"
-
-    truncated = _truncate(stdout, max_output_characters).lower()
-    if _SORRY_WORD_RE.search(truncated) is not None:
-        return False, "has_sorry"
-    return True, "completed"
+    """Hardened verdict on a Kimina ``ReplResponse`` for ``gym_compat`` (before statement and axiom check)."""
+    return evaluate_kimina_response_strict(result)
 
 
 def evaluate_kimina_response_strict(result: dict[str, Any]) -> tuple[bool, str]:
@@ -792,6 +766,28 @@ class KiminaVerifier:
             )
             return {SERVER_ERROR: True}
 
+    def _verify_proof(
+        self,
+        proof_code: str,
+        forbidden: str | None,
+        header: str,
+        formal_statement: str,
+        name: str,
+        snippet_prefix: str,
+    ) -> tuple[bool, str, tuple[str, ...]]:
+        """Screen, compile, and statement+axiom check one extracted proof."""
+        if forbidden is not None:
+            return False, "forbidden_construct", ()
+        result = self._check_proof(proof_code, snippet_prefix, header)
+        ok, status = evaluate_kimina_response_strict(result)
+        if not ok:
+            return False, status, ()
+        check_code, marker = build_statement_check(
+            proof_code, header, formal_statement, name
+        )
+        check_result = self._check_proof(check_code, f"{snippet_prefix}-axioms", header)
+        return check_statement_output(check_result, marker)
+
     def verify_sample(
         self, doc: dict[str, Any], generation: str, sample_idx: int = 0
     ) -> SampleVerdict:
@@ -808,54 +804,33 @@ class KiminaVerifier:
                 gym_compat_status="empty_generation",
             )
 
-        proof_strict, forbidden = build_proof_strict(
+        proof_strict, forbidden_strict = build_proof_strict(
             generation, header, formal_statement
         )
-        proof_compat = build_proof_gym_compat(generation, header, formal_statement)
-
-        # Evaluate gym_compat first or reuse a single Kimina call when proofs match.
-        same_proof = proof_strict == proof_compat
-
-        if forbidden is not None:
-            strict_passed = False
-            strict_status = "forbidden_construct"
-            axioms: tuple[str, ...] = ()
-            compat_result = self._check_proof(
-                proof_compat, f"{name}-{sample_idx}-compat", header
-            )
-            gym_passed, gym_status = evaluate_kimina_response_gym_compat(compat_result)
-            return SampleVerdict(
-                strict_passed=strict_passed,
-                strict_status=strict_status,
-                gym_compat_passed=gym_passed,
-                gym_compat_status=gym_status,
-                axioms=axioms,
-                forbidden_construct=forbidden,
-            )
-
-        strict_result = self._check_proof(
-            proof_strict, f"{name}-{sample_idx}-strict", header
+        proof_compat, forbidden_compat = build_proof_gym_compat(
+            generation, header, formal_statement
         )
-        strict_ok, strict_status = evaluate_kimina_response_strict(strict_result)
 
-        if same_proof:
-            gym_passed, gym_status = evaluate_kimina_response_gym_compat(strict_result)
+        strict_ok, strict_status, axioms = self._verify_proof(
+            proof_strict,
+            forbidden_strict,
+            header,
+            formal_statement,
+            name,
+            f"{name}-{sample_idx}-strict",
+        )
+
+        # Reuse the strict verdict whenever both extractors produce the same proof.
+        if proof_strict == proof_compat and forbidden_strict == forbidden_compat:
+            gym_passed, gym_status = strict_ok, strict_status
         else:
-            compat_result = self._check_proof(
-                proof_compat, f"{name}-{sample_idx}-compat", header
-            )
-            gym_passed, gym_status = evaluate_kimina_response_gym_compat(compat_result)
-
-        axioms = ()
-        if strict_ok:
-            check_code, marker = build_statement_check(
-                proof_strict, header, formal_statement, name
-            )
-            check_result = self._check_proof(
-                check_code, f"{name}-{sample_idx}-axioms", header
-            )
-            strict_ok, strict_status, axioms = check_statement_output(
-                check_result, marker
+            gym_passed, gym_status, _ = self._verify_proof(
+                proof_compat,
+                forbidden_compat,
+                header,
+                formal_statement,
+                name,
+                f"{name}-{sample_idx}-compat",
             )
 
         return SampleVerdict(
@@ -864,7 +839,7 @@ class KiminaVerifier:
             gym_compat_passed=gym_passed,
             gym_compat_status=gym_status,
             axioms=axioms,
-            forbidden_construct=None,
+            forbidden_construct=forbidden_strict or forbidden_compat,
         )
 
     def verify_batch(
