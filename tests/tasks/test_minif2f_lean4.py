@@ -688,7 +688,9 @@ def test_gym_compat_runs_statement_and_axiom_check_when_proofs_differ(monkeypatc
                     ]
                 }
             )
-        return _FakeHTTPResponse({"results": [{"response": {"env": 1, "messages": []}}]})
+        return _FakeHTTPResponse(
+            {"results": [{"response": {"env": 1, "messages": []}}]}
+        )
 
     monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
 

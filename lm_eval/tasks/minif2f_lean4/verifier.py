@@ -785,9 +785,7 @@ class KiminaVerifier:
         check_code, marker = build_statement_check(
             proof_code, header, formal_statement, name
         )
-        check_result = self._check_proof(
-            check_code, f"{snippet_prefix}-axioms", header
-        )
+        check_result = self._check_proof(check_code, f"{snippet_prefix}-axioms", header)
         return check_statement_output(check_result, marker)
 
     def verify_sample(
