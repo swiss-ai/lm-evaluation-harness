@@ -19,23 +19,23 @@ Every completion is scored under two verifier regimes in a single pass (reusing 
 | Metric family | Verifier behavior | Purpose |
 |---|---|---|
 | `pass_at_{1,2,4,8,16,32}`, `sample_success` (**strict**) | NeMo-Gym patch `0012` (untruncated `sorry` detection, missing-`env` rejection, fixed proof extraction for `let :=`, helper lemmas, inline `by`, unclosed fences, forbidden construct blocking for `axiom`/`native_decide`/`sorryAx`/`@[implemented_by]`/`@[extern]`, syntax extensions and metaprogramming) **plus** an axiom check requiring only `{propext, Classical.choice, Quot.sound}`, **plus** the statement check below | Hardened benchmark score |
-| `pass_at_{1,2,4,8,16,32}_gym_compat`, `sample_success_gym_compat` (**gym_compat**) | Pre-0012 NeMo-Gym `math_formal_lean` (`app.py` + 1,000-char stdout truncation, no `#print axioms` or forbidden-construct check) | Apples-to-apples comparison against historical GRPO runs (e.g. `SFT v0.2` baseline 39.36% test / 46.93% valid and `grpo200`) |
+| `pass_at_{1,2,4,8,16,32}_gym_compat`, `sample_success_gym_compat` (**gym_compat**) | Pre-0012 NeMo-Gym proof extraction (`clean_formal_generation_legacy` + `extract_proof_only_legacy`), **with** the same hardened checks as `strict` (untruncated `sorry` detection, missing-`env` rejection, forbidden construct and syntax/metaprogramming screening, plus the statement and axiom check) | Comparison against historical GRPO runs (e.g. `SFT v0.2` baseline and `grpo200`) without allowing `sorry`/axiom reward hacking |
 
-### Statement check (`strict`)
+### Statement check (`strict` and `gym_compat`)
 
-Model code placed before the theorem can change what the theorem's text means; for example, `macro_rules` can read every `a = b` as `True`. `strict` therefore:
+Model code placed before or after the theorem can change what the theorem's text means; for example, `macro_rules` can read every `a = b` as `True`. Both `strict` and `gym_compat` therefore:
 
-1. rejects syntax extensions (`macro`, `macro_rules`, `notation`, `syntax`, `elab`, ...) and metaprogramming (`run_cmd`, `run_tac`, `#eval`, any use of the `Lean` namespace, ...; a name ending in such a word, like `my_syntax`, is rejected too), and sends Lean the comment-stripped code that was screened, so comments cannot hide a command;
-2. declares the dataset statement as an `axiom` before the model's code, and has Lean check after the proof that the proved theorem has a definitionally equal type (status `statement_mismatch` otherwise);
-3. collects the theorem's axioms in that same check and reports them in a message tagged with a random marker, so text printed by model code is not trusted.
+1. reject syntax extensions (`macro`, `macro_rules`, `notation`, `syntax`, `elab`, ...) and metaprogramming (`run_cmd`, `run_tac`, `#eval`, any use of the `Lean` namespace, ...; a name ending in such a word, like `my_syntax`, is rejected too), and send Lean the comment-stripped code that was screened, so comments cannot hide a command;
+2. declare the dataset statement as an `axiom` before the model's code, and have Lean check after the proof that the proved theorem has a definitionally equal type (status `statement_mismatch` otherwise);
+3. collect the theorem's axioms in that same check and report them in a message tagged with a random marker, so text printed by model code is not trusted.
 
-The check runs in the same Lean file as the model's code, so steps 2 and 3 rely on the blocklist in step 1. It is not a substitute for verification in a separate process. Lean also still executes model code on the Kimina host (`gym_compat` applies no screening), so treat that host as running untrusted code.
+The check runs in the same Lean file as the model's code, so steps 2 and 3 rely on the blocklist in step 1. It is not a substitute for verification in a separate process. Lean also executes model code on the Kimina host, so treat that host as running untrusted code.
 
 All `pass@k` values use the unbiased estimator $1 - \binom{n-c}{k}/\binom{n}{k}$.
 
 ## Server errors
 
-If the server answers HTTP 500 on every attempt for one proof but still checks a trivial snippet with the same header, that check gets the status `server_error` (`axiom_check_server_error` for the strict axiom check), the sample does not pass the affected verdict, and the run continues. `sample_server_error` is the share of such samples: when it is above 0, every `pass@k` is a lower bound. Rerun with `--use_cache` after fixing the server to check the same generations again.
+If the server answers HTTP 500 on every attempt for one proof but still checks a trivial snippet with the same header, that check gets the status `server_error` (`axiom_check_server_error` for the statement and axiom check), the sample does not pass the affected verdict, and the run continues. `sample_server_error` is the share of such samples: when it is above 0, every `pass@k` is a lower bound. Rerun with `--use_cache` after fixing the server to check the same generations again.
 
 Every other persistent failure stops the run: an unreachable server, a rejected key, another HTTP error, or a server that fails the trivial snippet too.
 

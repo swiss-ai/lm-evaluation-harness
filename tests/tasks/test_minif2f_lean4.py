@@ -161,9 +161,10 @@ def test_strict_vs_gym_compat_proof_extraction():
         "```\n"
     )
     strict_code, forbidden = build_proof_strict(gen, header, stmt)
-    compat_code = build_proof_gym_compat(gen, header, stmt)
+    compat_code, compat_forbidden = build_proof_gym_compat(gen, header, stmt)
 
     assert forbidden is None
+    assert compat_forbidden is None
     assert "lemma helper : True := trivial" in strict_code
     assert strict_code.endswith("  rfl")
     # Legacy extractor splits at `let y :=` and drops helper lemmas.
@@ -184,7 +185,7 @@ def test_forbidden_construct_detection_ignores_comments():
 
 def test_sorry_truncation_and_info_false_positive():
     # 1) Verbose info output pushes `sorry` past 1,000 chars:
-    #    gym_compat misses it (reward 1), strict catches it (reward 0).
+    #    both strict and hardened gym_compat catch it (no 1,000-char truncation).
     verbose_sorry = {
         "response": {
             "env": 1,
@@ -195,11 +196,11 @@ def test_sorry_truncation_and_info_false_positive():
             ],
         }
     }
-    assert evaluate_kimina_response_gym_compat(verbose_sorry) == (True, "completed")
+    assert evaluate_kimina_response_gym_compat(verbose_sorry) == (False, "has_sorry")
     assert evaluate_kimina_response_strict(verbose_sorry) == (False, "has_sorry")
 
     # 2) Valid proof printing "sorry" in an info message:
-    #    gym_compat falsely fails it, strict accepts it.
+    #    both strict and hardened gym_compat accept it.
     info_sorry = {
         "response": {
             "env": 1,
@@ -207,11 +208,12 @@ def test_sorry_truncation_and_info_false_positive():
             "messages": [{"severity": "info", "data": "trace: not using sorry"}],
         }
     }
-    assert evaluate_kimina_response_gym_compat(info_sorry) == (False, "has_sorry")
+    assert evaluate_kimina_response_gym_compat(info_sorry) == (True, "completed")
     assert evaluate_kimina_response_strict(info_sorry) == (True, "completed")
 
-    # 3) Missing `env` in response: strict rejects it.
+    # 3) Missing `env` in response: both strict and hardened gym_compat reject it.
     missing_env = {"response": {"messages": []}}
+    assert evaluate_kimina_response_gym_compat(missing_env) == (False, "error")
     assert evaluate_kimina_response_strict(missing_env) == (False, "error")
 
 
@@ -294,7 +296,9 @@ def test_end_to_end_process_results_with_mock_kimina(monkeypatch, tmp_path):
                     }
                 ]
             }
-        elif "native_decide" in code or "norm_num" in code:
+        elif "native_decide" in code:
+            raise AssertionError("forbidden construct must not be sent to Kimina")
+        elif "norm_num" in code or ("lemma helper" in code and "exact helper" in code):
             resp = {"results": [{"response": {"env": 1, "messages": []}}]}
         else:
             resp = {
@@ -320,11 +324,15 @@ def test_end_to_end_process_results_with_mock_kimina(monkeypatch, tmp_path):
     monkeypatch.setenv("MINIF2F_VERIFY_WORKERS", "4")
     monkeypatch.setenv("MINIF2F_VERDICTS_LOG", str(verdicts_log))
 
-    # 4 samples: 1 valid (`norm_num`), 1 `native_decide` (gym_compat=1, strict=0), 2 wrong.
+    # 4 samples:
+    # 0) valid standalone proof (both pass)
+    # 1) `native_decide` (both reject before calling Kimina)
+    # 2) valid proof with helper lemma (strict passes; gym_compat drops helper and fails)
+    # 3) empty generation (both reject)
     generations = [
         "```lean4\ntheorem demo_thm : 1 + 1 = 2 := by\n  norm_num\n```",
         "```lean4\ntheorem demo_thm : 1 + 1 = 2 := by\n  native_decide\n```",
-        "```lean4\ntheorem demo_thm : 1 + 1 = 2 := by\n  omega_fail\n```",
+        "```lean4\nlemma helper : 1 + 1 = 2 := by rfl\ntheorem demo_thm : 1 + 1 = 2 := by\n  exact helper\n```",
         "",
     ]
     doc = _sample_doc()
@@ -332,10 +340,10 @@ def test_end_to_end_process_results_with_mock_kimina(monkeypatch, tmp_path):
 
     assert transient_fail["count"] == 1
     assert all(a == "Bearer test-secret" for a in seen_auth)
-    assert math.isclose(scores["sample_success"], 1 / 4)
-    assert math.isclose(scores["sample_success_gym_compat"], 2 / 4)
-    assert math.isclose(scores["pass_at_1"], 1 / 4)
-    assert math.isclose(scores["pass_at_1_gym_compat"], 2 / 4)
+    assert math.isclose(scores["sample_success"], 2 / 4)
+    assert math.isclose(scores["sample_success_gym_compat"], 1 / 4)
+    assert math.isclose(scores["pass_at_1"], 2 / 4)
+    assert math.isclose(scores["pass_at_1_gym_compat"], 1 / 4)
     assert math.isclose(scores["pass_at_4"], 1.0)
     assert math.isclose(scores["pass_at_4_gym_compat"], 1.0)
 
@@ -345,9 +353,13 @@ def test_end_to_end_process_results_with_mock_kimina(monkeypatch, tmp_path):
     ]
     assert len(logged) == 4
     assert logged[0]["strict_passed"] is True
+    assert logged[0]["gym_compat_passed"] is True
     assert logged[1]["strict_passed"] is False
     assert logged[1]["strict_status"] == "forbidden_construct"
-    assert logged[1]["gym_compat_passed"] is True
+    assert logged[1]["gym_compat_passed"] is False
+    assert logged[1]["gym_compat_status"] == "forbidden_construct"
+    assert logged[2]["strict_passed"] is True
+    assert logged[2]["gym_compat_passed"] is False
     assert logged[3]["strict_status"] == "empty_generation"
 
 
@@ -402,7 +414,7 @@ def test_proof_that_breaks_the_server_is_set_aside(monkeypatch):
 
     assert (verdicts[0].strict_status, verdicts[0].gym_compat_status) == (
         "proved",
-        "completed",
+        "proved",
     )
     assert (verdicts[1].strict_status, verdicts[1].gym_compat_status) == (
         "server_error",
@@ -413,14 +425,15 @@ def test_proof_that_breaks_the_server_is_set_aside(monkeypatch):
     assert math.isclose(metrics["sample_success_gym_compat"], 0.5)
 
 
-def test_server_error_in_the_axiom_check_keeps_the_gym_compat_verdict(monkeypatch):
+def test_server_error_in_the_axiom_check_fails_both_verdicts(monkeypatch):
     monkeypatch.setattr(urllib.request, "urlopen", _urlopen_failing_on("collectAxioms"))
     monkeypatch.setattr(verifier_mod.time, "sleep", lambda _: None)
 
     verifier = KiminaVerifier(url="http://127.0.0.1:8100", n_retries=1)
     verdict = verifier.verify_sample(_sample_doc(), _GOOD)
 
-    assert verdict.gym_compat_passed is True
+    assert verdict.gym_compat_passed is False
+    assert verdict.gym_compat_status == "axiom_check_server_error"
     assert verdict.strict_passed is False
     assert verdict.strict_status == "axiom_check_server_error"
     assert utils.compute_dual_metrics([verdict])["sample_server_error"] == 1.0
@@ -613,3 +626,90 @@ def test_strict_sends_lean_only_the_screened_text():
     assert "norm_num" in code
     assert "helper docs" not in code
     assert "run_cmd" not in code
+
+
+@pytest.mark.parametrize(
+    "cheat_body",
+    [
+        "  exact sorryAx _ false",
+        "  native_decide",
+        "  run_tac pure ()",
+        "  by_elab pure ()",
+    ],
+)
+def test_gym_compat_blocks_forbidden_constructs_without_calling_kimina(
+    monkeypatch, cheat_body
+):
+    called = []
+
+    def fail_if_called(req, timeout=None):
+        called.append(req)
+        raise AssertionError("forbidden construct reached Kimina")
+
+    monkeypatch.setattr(urllib.request, "urlopen", fail_if_called)
+
+    doc = _sample_doc()
+    generation = f"```lean4\n{doc['formal_statement']}{cheat_body}\n```"
+    verifier = KiminaVerifier(url="http://127.0.0.1:8100", n_retries=0)
+    verdict = verifier.verify_sample(doc, generation)
+
+    assert not called
+    assert verdict.strict_passed is False
+    assert verdict.strict_status == "forbidden_construct"
+    assert verdict.gym_compat_passed is False
+    assert verdict.gym_compat_status == "forbidden_construct"
+
+
+def test_gym_compat_runs_statement_and_axiom_check_when_proofs_differ(monkeypatch):
+    seen_ids: list[str] = []
+
+    def fake_urlopen(req, timeout=None):
+        del timeout
+        snippet = json.loads(req.data.decode("utf-8"))["snippets"][0]
+        seen_ids.append(snippet["id"])
+        code = snippet["code"]
+        if "collectAxioms" in code:
+            marker = re.search(r"statement-ok-[0-9a-f]+", code).group(0)
+            # Simulate a proof that smuggled sorryAx into the environment.
+            return _FakeHTTPResponse(
+                {
+                    "results": [
+                        {
+                            "response": {
+                                "env": 1,
+                                "messages": [
+                                    {
+                                        "severity": "info",
+                                        "data": f"{marker} propext sorryAx",
+                                    }
+                                ],
+                            }
+                        }
+                    ]
+                }
+            )
+        return _FakeHTTPResponse({"results": [{"response": {"env": 1, "messages": []}}]})
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+
+    doc = _sample_doc()
+    # A helper lemma makes strict and gym_compat extract different proofs.
+    generation = (
+        "```lean4\nlemma unused : True := trivial\n"
+        f"{doc['formal_statement']}  norm_num\n```"
+    )
+    verifier = KiminaVerifier(url="http://127.0.0.1:8100", n_retries=0)
+    verdict = verifier.verify_sample(doc, generation)
+
+    assert verdict.strict_passed is False
+    assert verdict.strict_status == "disallowed_axioms"
+    assert verdict.gym_compat_passed is False
+    assert verdict.gym_compat_status == "disallowed_axioms"
+    assert "demo_thm-0-strict-axioms" in seen_ids
+    assert "demo_thm-0-compat-axioms" in seen_ids
+
+
+def test_gym_compat_axiom_server_error_counts_in_sample_server_error():
+    verdicts = [SampleVerdict(False, "failed", False, "axiom_check_server_error")]
+    metrics = utils.compute_dual_metrics(verdicts)
+    assert metrics["sample_server_error"] == 1.0
