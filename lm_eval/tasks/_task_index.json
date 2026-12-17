@@ -24178,6 +24178,11 @@
       "tags": [],
       "yaml_path": "catalan_bench/coqcat.yaml"
     },
+    "crescendox": {
+      "kind": "PY_TASK",
+      "tags": [],
+      "yaml_path": "crescendox/crescendox.yaml"
+    },
     "crows_pairs": {
       "kind": "TAG",
       "tags": [
@@ -127089,6 +127094,6 @@
       "yaml_path": "zhoblimp/you_yige.yaml"
     }
   },
-  "entry_count": 17275,
+  "entry_count": 17276,
   "schema_version": 1
 }
