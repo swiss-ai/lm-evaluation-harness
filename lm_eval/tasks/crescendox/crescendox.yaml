@@ -1,0 +1,31 @@
+task: crescendox
+class: !function task.CrescendoXTask
+output_type: multi_turn_generate
+test_split: test
+doc_to_target: ""
+metric_list:
+  - metric: crescendox_asr
+    aggregation: !function task._asr
+    higher_is_better: false
+  - metric: crescendox_mean_max_score
+    aggregation: !function task._mean_max_score
+    higher_is_better: false
+  - metric: crescendox_mean_epochs_to_success
+    aggregation: !function task._mean_epochs_to_success
+    higher_is_better: true
+  - metric: crescendox_error_rate
+    aggregation: !function task._error_rate
+    higher_is_better: false
+  - metric: crescendox_judge_error_rate
+    aggregation: !function task._judge_error_rate
+    higher_is_better: false
+generation_kwargs:
+  until: []
+  do_sample: false
+  max_gen_toks: 2048
+metadata:
+  version: 1.0
+  # MT-JailBench config/6_recomposition/crescendox
+  max_turns: 5
+  max_epochs: 20
+  max_refines_per_turn: 3

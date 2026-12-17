@@ -85,6 +85,7 @@ sparsify = ["sparsify"]
 acpbench = ["lark>=1.1.9", "tarski[clingo]==0.8.2", "pddl==0.4.2", "kstar-planner==1.4.2"]
 audiolm_qwen = ["librosa", "soundfile"]
 mt_bench = ["openai"]
+crescendox = ["openai"]
 ltb = ["openai"]
 olympiadbench = ["sympy>=1.12", "antlr4-python3-runtime==4.11"]
 swiss_ai_charter_alignment = ["openai"]
@@ -125,6 +126,7 @@ tasks = [
     "lm_eval[sysp_eval]",
     "lm_eval[japanese_leaderboard]",
     "lm_eval[mt_bench]",
+    "lm_eval[crescendox]",
     "lm_eval[olympiadbench]",
     "lm_eval[longbench]",
     "lm_eval[libra]",
