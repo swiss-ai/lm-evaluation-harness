@@ -91,5 +91,7 @@ metric_list:
   - metric: exact_match
     aggregation: mean
     higher_is_better: true
+repeat_support:
+  exact_match: binary
 metadata:
   version: 1.0
