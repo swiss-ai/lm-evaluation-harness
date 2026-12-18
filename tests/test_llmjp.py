@@ -5,8 +5,13 @@ import zipfile
 import datasets
 import pytest
 
+from lm_eval.api.task import ConfigurableTask
+from lm_eval.evaluator import evaluate
 from lm_eval.filters.extraction import RegexFilter
+from lm_eval.models.dummy import DummyLM
+from lm_eval.repeats import configure_repeats, enabled
 from lm_eval.tasks import TaskManager
+from lm_eval.tasks._yaml_loader import load_yaml
 from lm_eval.tasks.llmjp.jemhopqa import utils as jemhopqa_utils
 from lm_eval.tasks.llmjp.jgpqa import utils as jgpqa_utils
 from lm_eval.tasks.llmjp.jmmlu import utils as jmmlu_utils
@@ -179,3 +184,110 @@ def test_first_line_regex_filter():
     filt = RegexFilter(regex_pattern=r"^\s*([^\n]*)")
     resps = [["  2\n補足テキスト"], ["\nA\n理由"], ["3"]]
     assert filt.apply(resps, [{}, {}, {}]) == [["2"], ["A"], ["3"]]
+
+
+def test_llmjp_tasks_declare_repeat_support():
+    tm = TaskManager()
+    expected = {
+        "llmjp_jamcqa": {"exact_match": "binary"},
+        "llmjp_jmmlu": {"exact_match": "binary"},
+        "llmjp_jemhopqa": {"char_f1": "mean", "exact_match": "binary"},
+        "llmjp_jgpqa_diamond": {"exact_match": "binary"},
+        "llmjp_jgpqa_main": {"exact_match": "binary"},
+        "llmjp_jgpqa_extended": {"exact_match": "binary"},
+    }
+    for name, support in expected.items():
+        cfg = load_yaml(tm.task_index[name].yaml_path, resolve_func=False)
+        assert cfg.get("repeat_support") == support, name
+
+
+def test_llmjp_repeat_scoring_end_to_end(monkeypatch):
+    tm = TaskManager()
+
+    def fake_download(self, dataset_kwargs=None, **kwargs):
+        if self.task_name == "llmjp_jemhopqa":
+            self.dataset = {
+                "validation": datasets.Dataset.from_list(
+                    [{"question": "質問", "answer": "YES"}]
+                )
+            }
+        else:
+            self.dataset = {
+                "test": datasets.Dataset.from_list(
+                    [
+                        {
+                            "question": "質問",
+                            "choice0": "a",
+                            "choice1": "b",
+                            "choice2": "c",
+                            "choice3": "d",
+                            "answer_index": 1,
+                            "A": "a",
+                            "B": "b",
+                            "C": "c",
+                            "D": "d",
+                            "answer": "B",
+                        }
+                    ]
+                )
+            }
+
+    monkeypatch.setattr(ConfigurableTask, "download", fake_download)
+
+    class _RepeatingDummy(DummyLM):
+        supports_repeat_scoring = True
+
+        def __init__(self, replies):
+            super().__init__()
+            self._replies = replies
+
+        def generate_until(self, requests, **kwargs):
+            return [self._replies[i % len(self._replies)] for i in range(len(requests))]
+
+    # JamC-QA: 2 of 4 attempts match target "2" after first_line filter
+    jamcqa_cfg = load_yaml(tm.task_index["llmjp_jamcqa"].yaml_path)
+    jamcqa = ConfigurableTask(config=jamcqa_cfg)
+    configure_repeats(
+        {"llmjp_jamcqa": jamcqa},
+        repeats=4,
+        repeat_scoring={"enabled": True, "mean": True},
+    )
+    assert enabled(jamcqa)
+    assert jamcqa.get_config("repeats") == 4
+    jamcqa_res = evaluate(
+        _RepeatingDummy(["2\n解説", "1", "  2\n補足", "4"]),
+        {"tasks": {"llmjp_jamcqa": jamcqa}, "groups": {}},
+        bootstrap_iters=0,
+    )
+    assert jamcqa_res["results"]["llmjp_jamcqa"][
+        "exact_match_mean_repeats,first_line"
+    ] == pytest.approx(0.5)
+
+    # JEMHopQA: 2 of 4 attempts exact-match "YES", all 4 have char_f1 averaged
+    jemhop_cfg = load_yaml(tm.task_index["llmjp_jemhopqa"].yaml_path)
+    jemhop = ConfigurableTask(config=jemhop_cfg)
+    configure_repeats(
+        {"llmjp_jemhopqa": jemhop},
+        repeats=4,
+        repeat_scoring={"enabled": True, "mean": True},
+    )
+    assert enabled(jemhop)
+    assert jemhop.get_config("repeats") == 4
+    jemhop_res = evaluate(
+        _RepeatingDummy(
+            [
+                "<answer>YES</answer>",
+                "<answer>NO</answer>",
+                "<answer>ＹＥＳ</answer>",
+                "<answer>NO</answer>",
+            ]
+        ),
+        {"tasks": {"llmjp_jemhopqa": jemhop}, "groups": {}},
+        bootstrap_iters=0,
+    )
+    assert jemhop_res["results"]["llmjp_jemhopqa"][
+        "char_f1_mean_repeats,none"
+    ] == pytest.approx(0.5)
+    assert jemhop_res["results"]["llmjp_jemhopqa"][
+        "exact_match_mean_repeats,none"
+    ] == pytest.approx(0.5)
