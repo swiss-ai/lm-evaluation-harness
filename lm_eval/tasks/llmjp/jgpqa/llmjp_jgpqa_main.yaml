@@ -1,0 +1,4 @@
+include: _llmjp_jgpqa_template_yaml
+task: llmjp_jgpqa_main
+dataset_kwargs:
+  subset: gpqa_main
