@@ -70474,6 +70474,36 @@
       ],
       "yaml_path": null
     },
+    "llmjp_jamcqa": {
+      "kind": "TASK",
+      "tags": [],
+      "yaml_path": "llmjp/jamcqa/llmjp_jamcqa.yaml"
+    },
+    "llmjp_jemhopqa": {
+      "kind": "TASK",
+      "tags": [],
+      "yaml_path": "llmjp/jemhopqa/llmjp_jemhopqa.yaml"
+    },
+    "llmjp_jgpqa_diamond": {
+      "kind": "TASK",
+      "tags": [],
+      "yaml_path": "llmjp/jgpqa/llmjp_jgpqa_diamond.yaml"
+    },
+    "llmjp_jgpqa_extended": {
+      "kind": "TASK",
+      "tags": [],
+      "yaml_path": "llmjp/jgpqa/llmjp_jgpqa_extended.yaml"
+    },
+    "llmjp_jgpqa_main": {
+      "kind": "TASK",
+      "tags": [],
+      "yaml_path": "llmjp/jgpqa/llmjp_jgpqa_main.yaml"
+    },
+    "llmjp_jmmlu": {
+      "kind": "TASK",
+      "tags": [],
+      "yaml_path": "llmjp/jmmlu/llmjp_jmmlu.yaml"
+    },
     "lm_syneval": {
       "kind": "GROUP",
       "tags": [],
@@ -127094,6 +127124,6 @@
       "yaml_path": "zhoblimp/you_yige.yaml"
     }
   },
-  "entry_count": 17276,
+  "entry_count": 17282,
   "schema_version": 1
 }
