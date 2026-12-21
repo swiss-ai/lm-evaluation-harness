@@ -10,11 +10,14 @@ import re
 import ssl
 import threading
 import urllib.request
+from dataclasses import dataclass
+from typing import overload
 from urllib.parse import urlparse
 
 
 eval_logger = logging.getLogger(__name__)
 
+DEFAULT_CSCS_API_BASE = "https://api.swissai.svc.cscs.ch/v1"
 CSCS_PROVIDER_PREFIX = "CSCS-Inference"
 JUDGE_MODEL_PREFIX_ENV = "JUDGE_MODEL_PREFIX"
 JUDGE_MODEL_DISCOVERY_ENV = "LM_EVAL_JUDGE_MODEL_DISCOVERY"
@@ -43,19 +46,93 @@ def _serves_unscoped(api_base: str | None) -> bool:
     return (urlparse(api_base or "").hostname or "").lower() in UNSCOPED_ENDPOINTS
 
 
-def judge_api_key() -> str | None:
-    """The judges' key: JUDGE_API_KEY when the judge has its own endpoint and key
-    (JUDGE_API_BASE), else CSCS_SERVING_API, the key of the model under test."""
-    return os.getenv(JUDGE_API_KEY_ENV) or os.getenv("CSCS_SERVING_API")
+def _env_nonempty(name: str | None) -> str | None:
+    if not name:
+        return None
+    value = os.getenv(name)
+    if value is None:
+        return None
+    stripped = value.strip()
+    return stripped or None
 
 
-def judge_api_base(default: str) -> str:
-    """The OpenAI-compatible endpoint a task's judge is called at.
+def judge_api_key(
+    *,
+    env_var: str | None = None,
+    fallback_env_vars: tuple[str, ...] = (),
+) -> str | None:
+    """Resolve a judge API key with consistent precedence.
 
-    ``JUDGE_API_BASE`` (e.g. ``https://api.inference.cscs.ch/v1``) replaces the task's
-    default for every task that reads it; the key is still ``CSCS_SERVING_API``.
+    Checks task-specific ``env_var`` (when provided), then ``JUDGE_API_KEY``,
+    then ``CSCS_SERVING_API``, then ``fallback_env_vars`` (e.g.
+    ``("OPENAI_API_KEY",)``). Empty or whitespace-only values are ignored.
     """
-    return (os.getenv(JUDGE_API_BASE_ENV) or default).strip().rstrip("/")
+    for name in (env_var, JUDGE_API_KEY_ENV, "CSCS_SERVING_API", *fallback_env_vars):
+        if value := _env_nonempty(name):
+            return value
+    return None
+
+
+@overload
+def judge_api_base(
+    default: str = ...,
+    *,
+    env_var: str | None = None,
+    fallback_env_vars: tuple[str, ...] = (),
+) -> str: ...
+
+
+@overload
+def judge_api_base(
+    default: None,
+    *,
+    env_var: str | None = None,
+    fallback_env_vars: tuple[str, ...] = (),
+) -> str | None: ...
+
+
+def judge_api_base(
+    default: str | None = DEFAULT_CSCS_API_BASE,
+    *,
+    env_var: str | None = None,
+    fallback_env_vars: tuple[str, ...] = (),
+) -> str | None:
+    """Resolve a judge OpenAI-compatible base URL with consistent precedence.
+
+    Checks task-specific ``env_var`` (when provided), then ``JUDGE_API_BASE``,
+    then ``fallback_env_vars`` (e.g. ``("OPENAI_BASE_URL",)``), and finally
+    ``default``. Surrounding whitespace and trailing slashes are stripped.
+    """
+    for name in (env_var, JUDGE_API_BASE_ENV, *fallback_env_vars):
+        if value := _env_nonempty(name):
+            return value.rstrip("/")
+    if default is None:
+        return None
+    return default.strip().rstrip("/")
+
+
+@dataclass(frozen=True)
+class JudgeEndpoint:
+    """Resolved judge endpoint settings (base URL, API key, and hosted model ID)."""
+
+    api_base: str | None
+    api_key: str | None
+    model: str
+
+    @property
+    def rate_limit_scope(self) -> str:
+        return f"{self.api_base}:{self.model}"
+
+    def auth_headers(self) -> dict[str, str]:
+        headers = {"Content-Type": "application/json"}
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
+        return headers
+
+    def chat_completions_url(self) -> str:
+        if not self.api_base:
+            raise ValueError("Judge API base URL is required for HTTP requests.")
+        return f"{self.api_base.rstrip('/')}/chat/completions"
 
 
 def _username() -> str:
@@ -264,6 +341,36 @@ def get_judge_model(
         api_base=api_base,
         api_key=api_key,
     )
+
+
+def get_judge_endpoint(
+    default_model: str,
+    *,
+    model_env_var: str,
+    default_api_base: str | None = DEFAULT_CSCS_API_BASE,
+    api_base_env_var: str | None = None,
+    api_base_fallback_env_vars: tuple[str, ...] = (),
+    api_key_env_var: str | None = None,
+    api_key_fallback_env_vars: tuple[str, ...] = (),
+) -> JudgeEndpoint:
+    """Resolve a task's judge base URL, API key, and hosted model ID together."""
+
+    api_base = judge_api_base(
+        default_api_base,
+        env_var=api_base_env_var,
+        fallback_env_vars=api_base_fallback_env_vars,
+    )
+    api_key = judge_api_key(
+        env_var=api_key_env_var,
+        fallback_env_vars=api_key_fallback_env_vars,
+    )
+    model = get_judge_model(
+        default_model,
+        env_var=model_env_var,
+        api_base=api_base,
+        api_key=api_key,
+    )
+    return JudgeEndpoint(api_base=api_base, api_key=api_key, model=model)
 
 
 def clear_judge_model_resolution_cache() -> None:

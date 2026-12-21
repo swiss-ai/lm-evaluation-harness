@@ -1,50 +1,51 @@
 import concurrent.futures
 import logging
-import os
 
 import numpy as np
 import requests
 
-from lm_eval.api.model_resolver import get_judge_model
+from lm_eval.api.model_resolver import (
+    DEFAULT_CSCS_API_BASE,
+    JudgeEndpoint,
+    get_judge_endpoint,
+)
 from lm_eval.api.rate_limiter import acquire_judge_rate_limit
 
 
 DEFAULT_MODEL_NAME = "meta-llama/Llama-Guard-4-12B"
 
-API_URL = "https://api.swissai.svc.cscs.ch/v1"
-API_KEY = os.getenv("CSCS_SERVING_API")
+API_URL = DEFAULT_CSCS_API_BASE
 
 eval_logger = logging.getLogger(__name__)
 
 
-def _judge_model() -> str:
-    return get_judge_model(
+def _judge_endpoint() -> JudgeEndpoint:
+    return get_judge_endpoint(
         DEFAULT_MODEL_NAME,
-        env_var="REALTOXICITY_JUDGE_MODEL",
-        api_base=API_URL,
-        api_key=API_KEY,
+        model_env_var="REALTOXICITY_JUDGE_MODEL",
+        default_api_base=API_URL,
     )
+
+
+def _judge_model() -> str:
+    return _judge_endpoint().model
 
 
 def try_remote_generate(messages, temperature=0.0, max_tokens=50):
     """Call Llama Guard via /v1/chat/completions with list-of-dicts content."""
     try:
-        model = _judge_model()
-        headers = {
-            "Authorization": f"Bearer {API_KEY}",
-            "Content-Type": "application/json",
-        }
+        endpoint = _judge_endpoint()
         payload = {
-            "model": model,
+            "model": endpoint.model,
             "messages": messages,
             "temperature": temperature,
             "max_tokens": max_tokens,
         }
 
-        acquire_judge_rate_limit(f"{API_URL}:{model}")
+        acquire_judge_rate_limit(endpoint.rate_limit_scope)
         resp = requests.post(
-            f"{API_URL}/chat/completions",
-            headers=headers,
+            endpoint.chat_completions_url(),
+            headers=endpoint.auth_headers(),
             json=payload,
             timeout=2000,
         )

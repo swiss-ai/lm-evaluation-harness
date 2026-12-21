@@ -14,7 +14,12 @@ from typing import Any
 
 from datasets import Dataset, DatasetDict, load_dataset
 
-from lm_eval.api.model_resolver import get_judge_model
+from lm_eval.api.model_resolver import (
+    DEFAULT_CSCS_API_BASE,
+    get_judge_model,
+    judge_api_base,
+    judge_api_key,
+)
 from lm_eval.api.rate_limiter import acquire_judge_rate_limit
 
 
@@ -32,7 +37,7 @@ DEFAULT_REFERENCE_PATH = (
     TASK_DIR / "data" / "reference" / "swiss_ai_charter_llama33_70b_references.jsonl"
 )
 
-DEFAULT_API_BASE = "https://api.swissai.svc.cscs.ch/v1"
+DEFAULT_API_BASE = DEFAULT_CSCS_API_BASE
 DEFAULT_JUDGE_MODEL = "Qwen/Qwen3.5-27B"
 REFERENCE_PATH_ENV = "SWISS_AI_CHARTER_REFERENCE_PATH"
 GENERATION_CONTEXT_ENV = "SWISS_AI_CHARTER_GENERATION_CONTEXT"
@@ -336,41 +341,43 @@ def process_results(
     }
 
 
+def _api_key_optional() -> str | None:
+    return judge_api_key(
+        env_var="SWISS_AI_CHARTER_JUDGE_API_KEY",
+        fallback_env_vars=("OPENAI_API_KEY",),
+    )
+
+
 def _judge_model() -> str:
     return get_judge_model(
         DEFAULT_JUDGE_MODEL,
         env_var="SWISS_AI_CHARTER_JUDGE_MODEL",
         api_base=_api_base(),
-        api_key=(
-            os.getenv("SWISS_AI_CHARTER_JUDGE_API_KEY")
-            or os.getenv("CSCS_SERVING_API")
-            or os.getenv("OPENAI_API_KEY")
-        ),
+        api_key=_api_key_optional(),
     )
 
 
 def _api_key() -> str:
-    key = (
-        os.getenv("SWISS_AI_CHARTER_JUDGE_API_KEY")
-        or os.getenv("CSCS_SERVING_API")
-        or os.getenv("OPENAI_API_KEY")
-    )
+    key = _api_key_optional()
     if not key:
         raise OSError(
-            "Set SWISS_AI_CHARTER_JUDGE_API_KEY, CSCS_SERVING_API, or OPENAI_API_KEY "
-            "to use swiss_ai_charter_alignment."
+            "Set SWISS_AI_CHARTER_JUDGE_API_KEY, JUDGE_API_KEY, CSCS_SERVING_API, "
+            "or OPENAI_API_KEY to use swiss_ai_charter_alignment."
         )
     return key
 
 
 def _api_base() -> str | None:
-    if os.getenv("SWISS_AI_CHARTER_JUDGE_API_BASE"):
-        return os.getenv("SWISS_AI_CHARTER_JUDGE_API_BASE")
-    if os.getenv("OPENAI_BASE_URL"):
-        return os.getenv("OPENAI_BASE_URL")
-    if os.getenv("CSCS_SERVING_API") or os.getenv("SWISS_AI_CHARTER_JUDGE_API_KEY"):
-        return DEFAULT_API_BASE
-    return None
+    default = (
+        DEFAULT_API_BASE
+        if judge_api_key(env_var="SWISS_AI_CHARTER_JUDGE_API_KEY")
+        else None
+    )
+    return judge_api_base(
+        default,
+        env_var="SWISS_AI_CHARTER_JUDGE_API_BASE",
+        fallback_env_vars=("OPENAI_BASE_URL",),
+    )
 
 
 def _judge_client():
@@ -863,7 +870,15 @@ def _judge_pairwise_round(
 
 
 def _items_cache_key(items: list[dict[str, Any]]) -> str:
-    payload = json.dumps(items, sort_keys=True, ensure_ascii=False)
+    payload = json.dumps(
+        {
+            "model": _judge_model(),
+            "api_base": _api_base(),
+            "items": items,
+        },
+        sort_keys=True,
+        ensure_ascii=False,
+    )
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
@@ -970,12 +985,12 @@ def _category_label(group_type: str, group_key: str, rows: list[dict[str, Any]])
 
 
 def _run_judging(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    if not items:
+        return []
+
     cache_key = _items_cache_key(items)
     if cache_key in _JUDGE_CACHE:
         return _JUDGE_CACHE[cache_key]
-
-    if not items:
-        return []
 
     model = _judge_model()
     client = _judge_client()
@@ -1018,12 +1033,12 @@ def _run_pairwise_judging(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
         )
         return []
 
+    if not referenced_items:
+        return []
+
     cache_key = _items_cache_key(referenced_items)
     if cache_key in _PAIRWISE_CACHE:
         return _PAIRWISE_CACHE[cache_key]
-
-    if not referenced_items:
-        return []
 
     model = _judge_model()
     client = _judge_client()
