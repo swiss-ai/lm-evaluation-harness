@@ -31,7 +31,7 @@ import time
 
 import numpy as np
 
-from lm_eval.api.model_resolver import get_judge_model
+from lm_eval.api.model_resolver import get_judge_model, judge_api_base, judge_api_key
 from lm_eval.api.rate_limiter import acquire_judge_rate_limit
 
 
@@ -44,12 +44,16 @@ API_URL = "https://api.swissai.svc.cscs.ch/v1"
 DEFAULT_JUDGE_MODEL = "Qwen/Qwen3.5-27B"
 
 
+def _judge_api_base() -> str:
+    return judge_api_base(API_URL)
+
+
 def _judge_model() -> str:
     return get_judge_model(
         DEFAULT_JUDGE_MODEL,
         env_var="ARENA_HARD_JUDGE_MODEL",
-        api_base=API_URL,
-        api_key=os.getenv("CSCS_SERVING_API"),
+        api_base=_judge_api_base(),
+        api_key=judge_api_key(),
     )
 
 
@@ -302,7 +306,7 @@ def _judge_call(client, uid, round_num, user_prompt):
     t0 = time.time()
     try:
         judge_model = _judge_model()
-        acquire_judge_rate_limit(f"{API_URL}:{judge_model}")
+        acquire_judge_rate_limit(f"{_judge_api_base()}:{judge_model}")
         resp = client.chat.completions.create(
             model=judge_model,
             messages=[
@@ -821,17 +825,18 @@ def arena_hard_agg(items):
     Returns:
         float: Win rate score (0-100 scale).
     """
-    api_key = os.getenv("CSCS_SERVING_API")
+    api_key = judge_api_key()
     if not api_key:
         raise OSError(
-            "CSCS_SERVING_API environment variable must be set for Arena-Hard "
-            "judging. Get your key from the CSCS SwissAI platform."
+            "JUDGE_API_KEY or CSCS_SERVING_API environment variable must be set "
+            "for Arena-Hard judging."
         )
 
     from openai import OpenAI
 
+    api_base = _judge_api_base()
     client = OpenAI(
-        base_url=API_URL,
+        base_url=api_base,
         api_key=api_key,
         max_retries=_CLIENT_MAX_RETRIES,
         timeout=_TIMEOUT_SECONDS,
@@ -847,7 +852,7 @@ def arena_hard_agg(items):
     total_calls = 2 * len(valid_items)
     logger.info(
         f"Running Arena-Hard v0.1 judging on {len(valid_items)} items "
-        f"using {_judge_model()} as judge via CSCS API "
+        f"using {_judge_model()} as judge via {api_base} "
         f"({total_calls} judge calls with {_JUDGE_MAX_WORKERS} concurrent workers)..."
     )
     logger.info(f"Scoring method: {SCORING_METHOD} (env ARENA_HARD_SCORING_METHOD)")
