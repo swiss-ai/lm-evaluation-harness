@@ -203,3 +203,170 @@ def test_token_usage_info_fallback_tokenizer_and_non_thinking():
     assert "thinking_tokens" not in plain_info
     assert plain_info["output_tokens"] == 3
     assert plain_info["total_tokens"] == 13
+
+
+def test_parse_token_usage_empty_choices_preserves_batch_alignment():
+    outputs = [
+        {"choices": []},
+        {
+            "choices": [{"index": 0, "finish_reason": "stop", "text": "ok"}],
+            "usage": {"prompt_tokens": 5, "completion_tokens": 2, "total_tokens": 7},
+        },
+    ]
+    assert parse_token_usage(outputs) == [
+        {"input_tokens": 5, "output_tokens": 2, "total_tokens": 7}
+    ]
+
+
+def test_merge_usage_edge_cases():
+    # Silent-0 phase 1 (thinking_tokens stripped) + phase 2 with thinking_tokens=0:
+    # must NOT leak 0 into merged usage when phase 1 actually reasoned.
+    first = {"input_tokens": 10, "output_tokens": 50, "total_tokens": 60}
+    second = {
+        "input_tokens": 62,
+        "output_tokens": 4,
+        "total_tokens": 66,
+        "thinking_tokens": 0,
+    }
+    assert _merge_usage(first, second, first_has_reasoning=True) == {
+        "input_tokens": 72,
+        "output_tokens": 54,
+        "total_tokens": 126,
+    }
+    # When phase 1 had no reasoning, phase 2's thinking_tokens is kept.
+    assert _merge_usage(first, second, first_has_reasoning=False) == {
+        "input_tokens": 72,
+        "output_tokens": 54,
+        "total_tokens": 126,
+        "thinking_tokens": 0,
+    }
+    # Phase 1 missing usage (e.g. multi-choice batch): don't return phase 2 alone.
+    assert _merge_usage(None, second, first_has_reasoning=True) is None
+    # Phase 2 unsent (e.g. skip_overlong_prompts): keep phase 1's usage.
+    assert _merge_usage(first, None, first_has_reasoning=True) == first
+
+
+def test_token_usage_info_no_selection_bias_without_tokenizer():
+    # Without a tokenizer (default on local-chat-completions) and without server
+    # reasoning_tokens, closed thinking cannot be measured, so truncated and
+    # non-thinking fallbacks must also stay omitted instead of biasing the mean.
+    truncated = Generation("<think>ran out of budget")
+    truncated.finish_reason = "length"
+    truncated.usage = {
+        "input_tokens": 10,
+        "output_tokens": 32768,
+        "total_tokens": 32778,
+    }
+    trunc_info = token_usage_info(
+        truncated,
+        length_info={},
+        think_start_token=THINK_OPEN,
+        think_end_token=THINK_CLOSE,
+        track_thinking_metrics=True,
+        tokenizer=None,
+    )
+    assert "thinking_tokens" not in trunc_info
+    assert trunc_info["output_tokens"] == 32768
+
+    no_think = Generation("direct answer")
+    no_think.finish_reason = "stop"
+    no_think.usage = {"input_tokens": 10, "output_tokens": 2, "total_tokens": 12}
+    no_think_info = token_usage_info(
+        no_think,
+        length_info={},
+        think_start_token=THINK_OPEN,
+        think_end_token=THINK_CLOSE,
+        track_thinking_metrics=True,
+        tokenizer=None,
+    )
+    assert "thinking_tokens" not in no_think_info
+
+
+def test_token_usage_info_does_not_emit_zero_on_open_prefilled_or_unsent():
+    # Prefilled <think> that hit EOS without closing must not be logged as 0.
+    unclosed = Generation("still reasoning when eos hit")
+    unclosed.finish_reason = "stop"
+    unclosed.usage = {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15}
+    unclosed_info = token_usage_info(
+        unclosed,
+        length_info={},
+        think_start_token=THINK_OPEN,
+        think_end_token=THINK_CLOSE,
+        open_prefilled=True,
+        track_thinking_metrics=True,
+        tokenizer=_DummyTokenizer(),
+    )
+    assert "thinking_tokens" not in unclosed_info
+
+    # Unsent / failed request (finish_reason=None) must not emit thinking_tokens=0.
+    unsent = Generation("")
+    unsent.finish_reason = None
+    unsent_info = token_usage_info(
+        unsent,
+        length_info={},
+        think_start_token=THINK_OPEN,
+        think_end_token=THINK_CLOSE,
+        track_thinking_metrics=True,
+        tokenizer=_DummyTokenizer(),
+    )
+    assert "thinking_tokens" not in unsent_info
+
+
+def test_token_usage_info_overrides_bogus_zero_for_inline_thinking():
+    # Inline <think>...</think> (e.g. /v1/completions or chat without a server
+    # reasoning parser) when server reports reasoning_tokens=0: fall back to tokenizer.
+    inline = Generation("<think>step one two</think> answer")
+    inline.finish_reason = "stop"
+    inline.usage = {
+        "input_tokens": 10,
+        "output_tokens": 6,
+        "total_tokens": 16,
+        "thinking_tokens": 0,
+    }
+    info = token_usage_info(
+        inline,
+        length_info={},
+        think_start_token=THINK_OPEN,
+        think_end_token=THINK_CLOSE,
+        track_thinking_metrics=True,
+        tokenizer=_DummyTokenizer(),
+    )
+    assert info["thinking_tokens"] == 3  # ["<think>step", "one", "two</think>"]
+
+    # Truncated inline thinking with bogus reasoning_tokens=0 uses output_tokens.
+    trunc_inline = Generation("<think>still going")
+    trunc_inline.finish_reason = "length"
+    trunc_inline.usage = {
+        "input_tokens": 10,
+        "output_tokens": 1024,
+        "total_tokens": 1034,
+        "thinking_tokens": 0,
+    }
+    trunc_info = token_usage_info(
+        trunc_inline,
+        length_info={},
+        think_start_token=THINK_OPEN,
+        think_end_token=THINK_CLOSE,
+        track_thinking_metrics=True,
+        tokenizer=_DummyTokenizer(),
+    )
+    assert trunc_info["thinking_tokens"] == 1024
+
+    # Genuinely empty <think></think> keeps server thinking_tokens=0.
+    empty_think = Generation("<think></think> answer")
+    empty_think.finish_reason = "stop"
+    empty_think.usage = {
+        "input_tokens": 10,
+        "output_tokens": 3,
+        "total_tokens": 13,
+        "thinking_tokens": 0,
+    }
+    empty_info = token_usage_info(
+        empty_think,
+        length_info={},
+        think_start_token=THINK_OPEN,
+        think_end_token=THINK_CLOSE,
+        track_thinking_metrics=True,
+        tokenizer=_DummyTokenizer(),
+    )
+    assert empty_info["thinking_tokens"] == 0

@@ -20,6 +20,7 @@ from lm_eval.api.registry import register_model
 from lm_eval.models.api_models import (
     Generation,
     JsonChatStr,
+    _nonneg_int,
     request_key,
     rollout_seed,
 )
@@ -593,25 +594,27 @@ class Apertus2Completions(LocalChatCompletion):
             return
         choice = _first_choice(response)
         usage = response.get("usage") if isinstance(response.get("usage"), dict) else {}
-        prompt_toks = usage.get("prompt_tokens")
-        if not (isinstance(prompt_toks, int) and not isinstance(prompt_toks, bool)):
-            prompt_toks = (
-                len(request.prompt_ids) if request.prompt_ids is not None else None
-            )
         comp_toks = None
-        if choice is not None and isinstance(choice.get("token_ids"), list):
-            comp_toks = len(choice["token_ids"])
-        elif isinstance(usage.get("completion_tokens"), int) and not isinstance(
-            usage.get("completion_tokens"), bool
+        if (
+            choice is not None
+            and isinstance(choice.get("token_ids"), list)
+            and all(type(i) is int for i in choice["token_ids"])
         ):
-            comp_toks = usage["completion_tokens"]
-        if prompt_toks is None and comp_toks is None:
+            comp_toks = len(choice["token_ids"])
+        if comp_toks is None:
+            comp_toks = _nonneg_int(usage.get("completion_tokens"))
+        if comp_toks is None:
+            # No completion token count from token_ids or usage (e.g. error/malformed
+            # response): don't fabricate output_tokens=0 from local prompt_ids.
             return
-        total_toks = usage.get("total_tokens")
-        if not (isinstance(total_toks, int) and not isinstance(total_toks, bool)):
-            total_toks = (prompt_toks or 0) + (comp_toks or 0)
+        prompt_toks = _nonneg_int(usage.get("prompt_tokens"))
+        if prompt_toks is None and request.prompt_ids is not None:
+            prompt_toks = len(request.prompt_ids)
+        total_toks = _nonneg_int(usage.get("total_tokens"))
+        if total_toks is None:
+            total_toks = (prompt_toks or 0) + comp_toks
         request.input_tokens += prompt_toks or 0
-        request.output_tokens += comp_toks or 0
+        request.output_tokens += comp_toks
         request.total_tokens += total_toks
         request.has_usage = True
 
