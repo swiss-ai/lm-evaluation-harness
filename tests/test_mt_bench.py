@@ -71,11 +71,36 @@ def test_mt_bench_task_manager_loads_registered_task():
 
 def test_mt_bench_default_judge_model_uses_cscs_user_scope(monkeypatch):
     monkeypatch.delenv("MT_BENCH_JUDGE_MODEL", raising=False)
+    monkeypatch.delenv("MT_BENCH_JUDGE_API_BASE", raising=False)
+    monkeypatch.delenv("JUDGE_API_BASE", raising=False)
+    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
     monkeypatch.setenv("CSCS_SERVING_API", "test-key")
     monkeypatch.setenv("USER", "ymetz")
     monkeypatch.setenv("LM_EVAL_JUDGE_MODEL_DISCOVERY", "0")
 
     assert metric._judge_model() == "ymetz/Qwen/Qwen3.5-27B"
+
+
+def test_mt_bench_judge_api_base_and_key_precedence(monkeypatch):
+    monkeypatch.delenv("MT_BENCH_JUDGE_API_BASE", raising=False)
+    monkeypatch.delenv("MT_BENCH_JUDGE_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("CSCS_SERVING_API", raising=False)
+    monkeypatch.setenv("JUDGE_API_BASE", "http://127.0.0.1:8000/v1/")
+    monkeypatch.setenv("JUDGE_API_KEY", "local")
+    monkeypatch.setenv("MT_BENCH_JUDGE_MODEL", "google/gemma-4-31B-it")
+    monkeypatch.setenv("USER", "ymetz")
+    monkeypatch.setenv("LM_EVAL_JUDGE_MODEL_DISCOVERY", "0")
+
+    assert metric._judge_api_base() == "http://127.0.0.1:8000/v1"
+    assert metric._judge_api_key() == "local"
+    assert metric._judge_model() == "google/gemma-4-31B-it"
+
+    monkeypatch.setenv("MT_BENCH_JUDGE_API_BASE", "http://127.0.0.1:9000/v1/")
+    monkeypatch.setenv("MT_BENCH_JUDGE_API_KEY", "mt-key")
+    assert metric._judge_api_base() == "http://127.0.0.1:9000/v1"
+    assert metric._judge_api_key() == "mt-key"
 
 
 def test_mt_bench_multiturn_uses_chat_template_when_enabled():

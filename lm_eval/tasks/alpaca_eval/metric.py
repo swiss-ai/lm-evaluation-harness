@@ -25,7 +25,7 @@ from functools import wraps
 
 import yaml
 
-from lm_eval.api.model_resolver import get_judge_model
+from lm_eval.api.model_resolver import get_judge_model, judge_api_base, judge_api_key
 from lm_eval.api.rate_limiter import get_judge_rate_limiter
 
 
@@ -41,11 +41,15 @@ DEFAULT_JUDGE_MODEL = "meta-llama/Llama-3.3-70B-Instruct"
 ANNOTATOR_NAME = "cscs_llama3_70b"
 
 
+def _judge_api_base() -> str:
+    return judge_api_base(API_URL)
+
+
 def _judge_model(api_key: str) -> str:
     return get_judge_model(
         DEFAULT_JUDGE_MODEL,
         env_var="ALPACA_EVAL_JUDGE_MODEL",
-        api_base=API_URL,
+        api_base=_judge_api_base(),
         api_key=api_key,
     )
 
@@ -54,7 +58,7 @@ def _judge_model(api_key: str) -> str:
 def _rate_limited_openai_resources(judge_model: str):
     """Rate limit every OpenAI SDK call made inside AlpacaEval, including retries."""
 
-    limiter = get_judge_rate_limiter(f"{API_URL}:{judge_model}")
+    limiter = get_judge_rate_limiter(f"{_judge_api_base()}:{judge_model}")
     if limiter is None:
         yield
         return
@@ -215,17 +219,18 @@ def alpaca_eval_agg(items):
         EnvironmentError: If CSCS_SERVING_API environment variable is not set.
         ImportError: If the alpaca_eval package is not installed.
     """
-    api_key = os.getenv("CSCS_SERVING_API")
+    api_key = judge_api_key()
     if not api_key:
         raise OSError(
-            "CSCS_SERVING_API environment variable must be set for AlpacaEval "
-            "annotation. Get your key from the CSCS SwissAI platform."
+            "JUDGE_API_KEY or CSCS_SERVING_API environment variable must be set "
+            "for AlpacaEval annotation."
         )
 
+    api_base = _judge_api_base()
     judge_model = _judge_model(api_key)
 
-    # Route alpaca_eval's OpenAI client to the CSCS serving endpoint
-    os.environ["OPENAI_API_BASE"] = API_URL
+    # Route alpaca_eval's OpenAI client to the judge endpoint
+    os.environ["OPENAI_API_BASE"] = api_base
     os.environ["OPENAI_API_KEY"] = api_key
     os.environ["IS_ALPACA_EVAL_2"] = "True"
 
@@ -265,7 +270,7 @@ def alpaca_eval_agg(items):
 
     logger.info(
         f"Running AlpacaEval annotation on {len(model_outputs)} examples "
-        f"using {judge_model} as judge via CSCS serving API..."
+        f"using {judge_model} as judge via {api_base}..."
     )
 
     from alpaca_eval import evaluate

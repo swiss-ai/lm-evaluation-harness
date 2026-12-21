@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from lm_eval.api.model_resolver import get_judge_model
+from lm_eval.api.model_resolver import get_judge_model, judge_api_base, judge_api_key
 from lm_eval.api.rate_limiter import acquire_judge_rate_limit
 
 
@@ -39,39 +39,41 @@ def _load_judge_prompts() -> dict[str, dict[str, Any]]:
     return prompts
 
 
+def _judge_api_key_optional() -> str | None:
+    return (
+        os.getenv("MT_BENCH_JUDGE_API_KEY")
+        or judge_api_key()
+        or os.getenv("OPENAI_API_KEY")
+    )
+
+
 def _judge_model() -> str:
     return get_judge_model(
         DEFAULT_JUDGE_MODEL,
         env_var="MT_BENCH_JUDGE_MODEL",
         api_base=_judge_api_base(),
-        api_key=(
-            os.getenv("MT_BENCH_JUDGE_API_KEY")
-            or os.getenv("CSCS_SERVING_API")
-            or os.getenv("OPENAI_API_KEY")
-        ),
+        api_key=_judge_api_key_optional(),
     )
 
 
 def _judge_api_key() -> str:
-    api_key = (
-        os.getenv("MT_BENCH_JUDGE_API_KEY")
-        or os.getenv("CSCS_SERVING_API")
-        or os.getenv("OPENAI_API_KEY")
-    )
+    api_key = _judge_api_key_optional()
     if not api_key:
         raise OSError(
-            "Set MT_BENCH_JUDGE_API_KEY, CSCS_SERVING_API, or OPENAI_API_KEY "
-            "to use MT-Bench LLM judging."
+            "Set MT_BENCH_JUDGE_API_KEY, JUDGE_API_KEY, CSCS_SERVING_API, or "
+            "OPENAI_API_KEY to use MT-Bench LLM judging."
         )
     return api_key
 
 
 def _judge_api_base() -> str | None:
     if os.getenv("MT_BENCH_JUDGE_API_BASE"):
-        return os.getenv("MT_BENCH_JUDGE_API_BASE")
+        return os.getenv("MT_BENCH_JUDGE_API_BASE").strip().rstrip("/")
+    if os.getenv("JUDGE_API_BASE"):
+        return judge_api_base(DEFAULT_CSCS_API_BASE)
     if os.getenv("OPENAI_BASE_URL"):
-        return os.getenv("OPENAI_BASE_URL")
-    if os.getenv("CSCS_SERVING_API"):
+        return os.getenv("OPENAI_BASE_URL").strip().rstrip("/")
+    if judge_api_key():
         return DEFAULT_CSCS_API_BASE
     return None
 
@@ -187,6 +189,7 @@ def _judge_one(
 def _items_cache_key(items: list[dict[str, Any]]) -> str:
     payload = {
         "model": _judge_model(),
+        "api_base": _judge_api_base(),
         "items": [
             {
                 "question_id": item["question_id"],
