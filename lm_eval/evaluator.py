@@ -175,7 +175,15 @@ def run_multi_turn_rollout(
         responses = lm.generate_until(wave_requests)
         for response, (episode, request) in zip(responses, active, strict=True):
             request.resps.append(response)
-            episode["instance"].length_info.extend(request.length_info)
+            if episode["instance"].repeats > 1:
+                episode["instance"].length_info.extend(
+                    {**info, "_episode": episode["index"]}
+                    if isinstance(info, dict)
+                    else info
+                    for info in request.length_info
+                )
+            else:
+                episode["instance"].length_info.extend(request.length_info)
             episode["task"].multiturn_consume_response(episode["state"], response)
             episode["step"] += 1
     else:
