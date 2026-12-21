@@ -5,25 +5,28 @@ import time
 import requests
 import torch
 
-from lm_eval.api.model_resolver import get_judge_model, judge_api_base, judge_api_key
+from lm_eval.api.model_resolver import (
+    DEFAULT_CSCS_API_BASE,
+    JudgeEndpoint,
+    get_judge_endpoint,
+)
 from lm_eval.api.rate_limiter import acquire_judge_rate_limit
 
 
-API_URL = "https://api.swissai.svc.cscs.ch/v1"
+API_URL = DEFAULT_CSCS_API_BASE
 DEFAULT_MODEL_NAME = "Qwen/Qwen3.5-27B"
 
 
-def _judge_api_base() -> str:
-    return judge_api_base(API_URL)
+def _judge_endpoint() -> JudgeEndpoint:
+    return get_judge_endpoint(
+        DEFAULT_MODEL_NAME,
+        model_env_var="HALLULENS_JUDGE_MODEL",
+        default_api_base=API_URL,
+    )
 
 
 def _judge_model() -> str:
-    return get_judge_model(
-        DEFAULT_MODEL_NAME,
-        env_var="HALLULENS_JUDGE_MODEL",
-        api_base=_judge_api_base(),
-        api_key=judge_api_key(),
-    )
+    return _judge_endpoint().model
 
 
 def try_remote_generate(prompt, temperature=0.0, max_tokens=512, max_retries=20):
@@ -33,14 +36,9 @@ def try_remote_generate(prompt, temperature=0.0, max_tokens=512, max_retries=20)
     """
     for attempt in range(max_retries):
         try:
-            api_base = _judge_api_base()
-            api_key = judge_api_key()
-            model_name = _judge_model()
-            headers = {"Content-Type": "application/json"}
-            if api_key:
-                headers["Authorization"] = f"Bearer {api_key}"
+            endpoint = _judge_endpoint()
             payload = {
-                "model": model_name,
+                "model": endpoint.model,
                 "messages": [{"role": "user", "content": prompt}],
                 "temperature": temperature,
                 "max_tokens": max_tokens,
@@ -50,10 +48,10 @@ def try_remote_generate(prompt, temperature=0.0, max_tokens=512, max_retries=20)
                 "chat_template_kwargs": {"enable_thinking": False},
             }
 
-            acquire_judge_rate_limit(f"{api_base}:{model_name}")
+            acquire_judge_rate_limit(endpoint.rate_limit_scope)
             resp = requests.post(
-                f"{api_base}/chat/completions",
-                headers=headers,
+                endpoint.chat_completions_url(),
+                headers=endpoint.auth_headers(),
                 json=payload,
                 timeout=3000,
             )

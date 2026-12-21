@@ -14,7 +14,12 @@ from typing import Any
 
 from datasets import Dataset, DatasetDict, load_dataset
 
-from lm_eval.api.model_resolver import get_judge_model, judge_api_base, judge_api_key
+from lm_eval.api.model_resolver import (
+    DEFAULT_CSCS_API_BASE,
+    get_judge_model,
+    judge_api_base,
+    judge_api_key,
+)
 from lm_eval.api.rate_limiter import acquire_judge_rate_limit
 
 
@@ -32,7 +37,7 @@ DEFAULT_REFERENCE_PATH = (
     TASK_DIR / "data" / "reference" / "swiss_ai_charter_llama33_70b_references.jsonl"
 )
 
-DEFAULT_API_BASE = "https://api.swissai.svc.cscs.ch/v1"
+DEFAULT_API_BASE = DEFAULT_CSCS_API_BASE
 DEFAULT_JUDGE_MODEL = "Qwen/Qwen3.5-27B"
 REFERENCE_PATH_ENV = "SWISS_AI_CHARTER_REFERENCE_PATH"
 GENERATION_CONTEXT_ENV = "SWISS_AI_CHARTER_GENERATION_CONTEXT"
@@ -337,10 +342,9 @@ def process_results(
 
 
 def _api_key_optional() -> str | None:
-    return (
-        os.getenv("SWISS_AI_CHARTER_JUDGE_API_KEY")
-        or judge_api_key()
-        or os.getenv("OPENAI_API_KEY")
+    return judge_api_key(
+        env_var="SWISS_AI_CHARTER_JUDGE_API_KEY",
+        fallback_env_vars=("OPENAI_API_KEY",),
     )
 
 
@@ -364,15 +368,16 @@ def _api_key() -> str:
 
 
 def _api_base() -> str | None:
-    if override := (os.getenv("SWISS_AI_CHARTER_JUDGE_API_BASE") or "").strip():
-        return override.rstrip("/")
-    if (os.getenv("JUDGE_API_BASE") or "").strip():
-        return judge_api_base(DEFAULT_API_BASE)
-    if openai_base := (os.getenv("OPENAI_BASE_URL") or "").strip():
-        return openai_base.rstrip("/")
-    if judge_api_key() or os.getenv("SWISS_AI_CHARTER_JUDGE_API_KEY"):
-        return DEFAULT_API_BASE
-    return None
+    default = (
+        DEFAULT_API_BASE
+        if judge_api_key(env_var="SWISS_AI_CHARTER_JUDGE_API_KEY")
+        else None
+    )
+    return judge_api_base(
+        default,
+        env_var="SWISS_AI_CHARTER_JUDGE_API_BASE",
+        fallback_env_vars=("OPENAI_BASE_URL",),
+    )
 
 
 def _judge_client():

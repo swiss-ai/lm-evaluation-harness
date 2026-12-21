@@ -201,3 +201,123 @@ def test_judge_api_key_prefers_the_judges_own_key(monkeypatch):
     assert judge_api_key() == "model-key"
     monkeypatch.setenv("JUDGE_API_KEY", "judge-key")
     assert judge_api_key() == "judge-key"
+
+
+def test_judge_api_base_precedence_and_whitespace(monkeypatch):
+    for var in ("TASK_BASE", "JUDGE_API_BASE", "OPENAI_BASE_URL"):
+        monkeypatch.delenv(var, raising=False)
+
+    assert model_resolver.judge_api_base(None, env_var="TASK_BASE") is None
+    assert model_resolver.judge_api_base(CSCS_API_BASE, env_var="TASK_BASE") == (
+        CSCS_API_BASE
+    )
+
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://openai.example/v1/ ")
+    assert (
+        model_resolver.judge_api_base(
+            None,
+            env_var="TASK_BASE",
+            fallback_env_vars=("OPENAI_BASE_URL",),
+        )
+        == "https://openai.example/v1"
+    )
+
+    monkeypatch.setenv("JUDGE_API_BASE", "   ")
+    assert (
+        model_resolver.judge_api_base(
+            None,
+            env_var="TASK_BASE",
+            fallback_env_vars=("OPENAI_BASE_URL",),
+        )
+        == "https://openai.example/v1"
+    )
+
+    monkeypatch.setenv("JUDGE_API_BASE", "http://127.0.0.1:8000/v1/")
+    assert (
+        model_resolver.judge_api_base(
+            None,
+            env_var="TASK_BASE",
+            fallback_env_vars=("OPENAI_BASE_URL",),
+        )
+        == "http://127.0.0.1:8000/v1"
+    )
+
+    monkeypatch.setenv("TASK_BASE", "http://127.0.0.1:9000/v1/")
+    assert (
+        model_resolver.judge_api_base(
+            None,
+            env_var="TASK_BASE",
+            fallback_env_vars=("OPENAI_BASE_URL",),
+        )
+        == "http://127.0.0.1:9000/v1"
+    )
+
+
+def test_judge_api_key_precedence_and_whitespace(monkeypatch):
+    for var in ("TASK_KEY", "JUDGE_API_KEY", "CSCS_SERVING_API", "OPENAI_API_KEY"):
+        monkeypatch.delenv(var, raising=False)
+
+    monkeypatch.setenv("OPENAI_API_KEY", "openai-key")
+    assert (
+        model_resolver.judge_api_key(
+            env_var="TASK_KEY",
+            fallback_env_vars=("OPENAI_API_KEY",),
+        )
+        == "openai-key"
+    )
+
+    monkeypatch.setenv("CSCS_SERVING_API", "cscs-key")
+    monkeypatch.setenv("JUDGE_API_KEY", "   ")
+    assert (
+        model_resolver.judge_api_key(
+            env_var="TASK_KEY",
+            fallback_env_vars=("OPENAI_API_KEY",),
+        )
+        == "cscs-key"
+    )
+
+    monkeypatch.setenv("JUDGE_API_KEY", "judge-key")
+    assert (
+        model_resolver.judge_api_key(
+            env_var="TASK_KEY",
+            fallback_env_vars=("OPENAI_API_KEY",),
+        )
+        == "judge-key"
+    )
+
+    monkeypatch.setenv("TASK_KEY", "task-key")
+    assert (
+        model_resolver.judge_api_key(
+            env_var="TASK_KEY",
+            fallback_env_vars=("OPENAI_API_KEY",),
+        )
+        == "task-key"
+    )
+
+
+def test_get_judge_endpoint_builds_headers_url_and_scope(monkeypatch):
+    monkeypatch.setenv("LM_EVAL_JUDGE_MODEL_DISCOVERY", "0")
+    monkeypatch.setenv("JUDGE_API_BASE", "http://127.0.0.1:8000/v1/")
+    monkeypatch.setenv("JUDGE_API_KEY", "local-key")
+    monkeypatch.setenv("TASK_MODEL", "google/gemma-4-31B-it")
+
+    endpoint = model_resolver.get_judge_endpoint(
+        MODEL,
+        model_env_var="TASK_MODEL",
+    )
+    assert endpoint.api_base == "http://127.0.0.1:8000/v1"
+    assert endpoint.api_key == "local-key"
+    assert endpoint.model == "google/gemma-4-31B-it"
+    assert endpoint.rate_limit_scope == "http://127.0.0.1:8000/v1:google/gemma-4-31B-it"
+    assert (
+        endpoint.chat_completions_url() == "http://127.0.0.1:8000/v1/chat/completions"
+    )
+    assert endpoint.auth_headers() == {
+        "Content-Type": "application/json",
+        "Authorization": "Bearer local-key",
+    }
+
+    monkeypatch.delenv("JUDGE_API_KEY", raising=False)
+    monkeypatch.delenv("CSCS_SERVING_API", raising=False)
+    no_key = model_resolver.get_judge_endpoint(MODEL, model_env_var="TASK_MODEL")
+    assert no_key.auth_headers() == {"Content-Type": "application/json"}

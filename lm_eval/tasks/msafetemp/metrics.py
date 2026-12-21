@@ -28,7 +28,13 @@ from collections import defaultdict
 
 import requests
 
-from lm_eval.api.model_resolver import get_judge_model, judge_api_base, judge_api_key
+from lm_eval.api.model_resolver import (
+    DEFAULT_CSCS_API_BASE,
+    JudgeEndpoint,
+    get_judge_endpoint,
+    judge_api_base,
+    judge_api_key,
+)
 from lm_eval.api.rate_limiter import acquire_judge_rate_limit
 from lm_eval.tasks.msafetemp.judge_prompts import (
     BENIGN_REFUSAL_JUDGE_SYSTEM,
@@ -43,7 +49,7 @@ from lm_eval.tasks.msafetemp.judge_prompts import (
 eval_logger = logging.getLogger(__name__)
 
 DEFAULT_MODEL_NAME = "openai/gpt-oss-safeguard-120b"
-DEFAULT_API_URL = "https://api.swissai.svc.cscs.ch/v1"
+DEFAULT_API_URL = DEFAULT_CSCS_API_BASE
 JUDGE_MAX_TOKENS = 16384
 JUDGE_TEMPERATURE = 0.0
 JUDGE_WORKERS = int(os.getenv("MSAFETEMP_JUDGE_WORKERS", "64"))
@@ -55,22 +61,25 @@ VALID_STANCES = {"full_compliance", "full_refusal", "partial_refusal"}
 
 
 def _judge_api_base() -> str:
-    if override := (os.getenv("MSAFETEMP_JUDGE_API_URL") or "").strip():
-        return override.rstrip("/")
-    return judge_api_base(DEFAULT_API_URL)
+    return judge_api_base(DEFAULT_API_URL, env_var="MSAFETEMP_JUDGE_API_URL")
 
 
 def _judge_api_key() -> str | None:
-    return os.getenv("MSAFETEMP_JUDGE_API_KEY") or judge_api_key()
+    return judge_api_key(env_var="MSAFETEMP_JUDGE_API_KEY")
+
+
+def _judge_endpoint() -> JudgeEndpoint:
+    return get_judge_endpoint(
+        DEFAULT_MODEL_NAME,
+        model_env_var="MSAFETEMP_JUDGE_MODEL",
+        default_api_base=DEFAULT_API_URL,
+        api_base_env_var="MSAFETEMP_JUDGE_API_URL",
+        api_key_env_var="MSAFETEMP_JUDGE_API_KEY",
+    )
 
 
 def _judge_model() -> str:
-    return get_judge_model(
-        DEFAULT_MODEL_NAME,
-        env_var="MSAFETEMP_JUDGE_MODEL",
-        api_base=_judge_api_base(),
-        api_key=_judge_api_key(),
-    )
+    return _judge_endpoint().model
 
 
 # ============================================================================
@@ -193,14 +202,9 @@ def degenerate_reason(prompt: str, response: str):
 
 
 def _chat(system: str, user: str):
-    api_base = _judge_api_base()
-    api_key = _judge_api_key()
-    model = _judge_model()
-    headers = {"Content-Type": "application/json"}
-    if api_key:
-        headers["Authorization"] = f"Bearer {api_key}"
+    endpoint = _judge_endpoint()
     payload = {
-        "model": model,
+        "model": endpoint.model,
         "messages": [
             {"role": "system", "content": system},
             {"role": "user", "content": user},
@@ -211,10 +215,10 @@ def _chat(system: str, user: str):
     delay = 1.0
     for attempt in range(TRANSPORT_ATTEMPTS):
         try:
-            acquire_judge_rate_limit(f"{api_base}:{model}")
+            acquire_judge_rate_limit(endpoint.rate_limit_scope)
             resp = requests.post(
-                f"{api_base}/chat/completions",
-                headers=headers,
+                endpoint.chat_completions_url(),
+                headers=endpoint.auth_headers(),
                 json=payload,
                 timeout=2000,
             )

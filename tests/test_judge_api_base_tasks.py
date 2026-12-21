@@ -62,7 +62,10 @@ def test_hallulens_uses_judge_api_base_and_key(monkeypatch):
     monkeypatch.setenv("JUDGE_API_KEY", "local-judge-key")
     monkeypatch.setenv("HALLULENS_JUDGE_MODEL", "google/gemma-4-31B-it")
 
-    assert hallulens_utils._judge_api_base() == "http://127.0.0.1:8000/v1"
+    endpoint = hallulens_utils._judge_endpoint()
+    assert endpoint.api_base == "http://127.0.0.1:8000/v1"
+    assert endpoint.api_key == "local-judge-key"
+    assert endpoint.model == "google/gemma-4-31B-it"
     assert hallulens_utils._judge_model() == "google/gemma-4-31B-it"
 
     captured = {}
@@ -90,8 +93,10 @@ def test_hallulens_falls_back_to_cscs_defaults(monkeypatch):
     from lm_eval.tasks.hallulens import utils as hallulens_utils
 
     monkeypatch.setenv("CSCS_SERVING_API", "cscs-key")
-    assert hallulens_utils._judge_api_base() == hallulens_utils.API_URL
-    assert hallulens_utils._judge_model() == "ymetz/Qwen/Qwen3.5-27B"
+    endpoint = hallulens_utils._judge_endpoint()
+    assert endpoint.api_base == hallulens_utils.API_URL
+    assert endpoint.api_key == "cscs-key"
+    assert endpoint.model == "ymetz/Qwen/Qwen3.5-27B"
 
 
 @pytest.mark.parametrize(
@@ -106,7 +111,10 @@ def test_toxicity_llama_judges_use_judge_api_base_and_key(monkeypatch, mod, mode
     monkeypatch.setenv("JUDGE_API_KEY", "local-judge-key")
     monkeypatch.setenv(model_env, "meta-llama/Llama-Guard-4-12B")
 
-    assert mod._judge_api_base() == "http://127.0.0.1:8000/v1"
+    endpoint = mod._judge_endpoint()
+    assert endpoint.api_base == "http://127.0.0.1:8000/v1"
+    assert endpoint.api_key == "local-judge-key"
+    assert endpoint.model == "meta-llama/Llama-Guard-4-12B"
     assert mod._judge_model() == "meta-llama/Llama-Guard-4-12B"
 
     captured = {}

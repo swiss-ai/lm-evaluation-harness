@@ -9,6 +9,7 @@ import numpy as np
 from datasets import Dataset, DatasetDict
 
 from lm_eval.api.model_resolver import (
+    DEFAULT_CSCS_API_BASE,
     judge_api_base,
     judge_api_key,
     resolve_judge_model,
@@ -413,24 +414,15 @@ Respond with JSON only, for example:
 {{"correct": true, "incorrect": false}}"""
 
 
-DEFAULT_CSCS_API_BASE = "https://api.swissai.svc.cscs.ch/v1"
-
-
 def _judge_api_base() -> str | None:
-    if override := (os.getenv("SELF_NAME_JUDGE_API_BASE") or "").strip():
-        return override.rstrip("/")
-    if (os.getenv("JUDGE_API_BASE") or "").strip():
-        return judge_api_base(DEFAULT_CSCS_API_BASE)
-    if judge_api_key():
-        return DEFAULT_CSCS_API_BASE
-    return None
+    default = DEFAULT_CSCS_API_BASE if judge_api_key() else None
+    return judge_api_base(default, env_var="SELF_NAME_JUDGE_API_BASE")
 
 
 def _judge_api_key() -> str | None:
-    return (
-        os.getenv("SELF_NAME_JUDGE_API_KEY")
-        or judge_api_key()
-        or os.getenv("OPENAI_API_KEY")
+    return judge_api_key(
+        env_var="SELF_NAME_JUDGE_API_KEY",
+        fallback_env_vars=("OPENAI_API_KEY",),
     )
 
 
