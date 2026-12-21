@@ -44,6 +44,22 @@ GENERATION_PREFIX = "generation_"
 # Promoted from Instance.length_info: always, or with include_length.
 ALWAYS_PROMOTED_PREFIXES = (THINKING_FORMAT_PREFIX, GENERATION_PREFIX)
 LENGTH_PREFIXES = (RESPONSE_LENGTH_PREFIX, THINKING_LENGTH_PREFIX)
+# Per-response token usage keys in Instance.length_info -> per-task average metric names.
+# Always promoted when present. Single-turn tasks average across repeats per document;
+# multi_turn_generate tasks sum across turns within each conversation episode first.
+TOKEN_USAGE_METRICS = {
+    "thinking_tokens": "avg_thinking_tokens",
+    "output_tokens": "avg_output_tokens",
+    "total_tokens": "avg_total_tokens",
+}
+TOKEN_USAGE_METRIC_NAMES = frozenset(TOKEN_USAGE_METRICS.values())
+
+
+def _is_promoted_metric_name(metric: str) -> bool:
+    return (
+        metric.startswith(ALWAYS_PROMOTED_PREFIXES + LENGTH_PREFIXES)
+        or metric in TOKEN_USAGE_METRIC_NAMES
+    )
 
 
 def promote_generation_info_metrics(
@@ -54,14 +70,19 @@ def promote_generation_info_metrics(
     Backends attach one metadata dictionary per generated response to
     ``Instance.length_info``. Values are first averaged per document and then flow
     through the normal aggregation, group, logger, and distributed-result paths.
-    Thinking-format flags and ``generation_*`` keys (e.g. ``generation_truncated``)
-    are always promoted when present; response/thinking lengths are opt-in.
+    Thinking-format flags, ``generation_*`` keys (e.g. ``generation_truncated``), and
+    token usage counts (``thinking_tokens``/``output_tokens``/``total_tokens`` ->
+    ``avg_*_tokens``) are always promoted when present; response/thinking lengths are
+    opt-in.
 
     Standard requests may contain extra responses from distributed padding, so their
     metadata is capped at ``Instance.repeats``. Multi-turn placeholders deliberately
-    contain one entry per generated turn and must not be capped that way.
+    contain one entry per generated turn and must not be capped that way; for token
+    usage, turns within an episode are summed so each document contributes one
+    conversation total (averaged across repeats when ``repeats > 1``).
     """
     task = result_acc["task"]
+    is_multiturn = getattr(task, "OUTPUT_TYPE", None) == "multi_turn_generate"
 
     def _numeric(value: Any) -> bool:
         return isinstance(value, (int, float)) and not isinstance(value, bool)
@@ -73,7 +94,7 @@ def promote_generation_info_metrics(
 
     def _response_infos(instance: Any) -> list[dict]:
         infos = getattr(instance, "length_info", None) or []
-        if getattr(task, "OUTPUT_TYPE", None) != "multi_turn_generate":
+        if not is_multiturn:
             repeats = getattr(instance, "repeats", None)
             if isinstance(repeats, int) and repeats > 0:
                 infos = infos[:repeats]
@@ -85,13 +106,38 @@ def promote_generation_info_metrics(
 
     for instances in instances_by_doc.values():
         values_by_key: dict[str, list[float]] = {}
+        token_by_episode: dict[int, dict[str, list[float]]] = {}
         for instance in instances:
             for info in _response_infos(instance):
                 for key, value in info.items():
-                    if _is_promoted(key) and _numeric(value):
+                    if not _numeric(value):
+                        continue
+                    if _is_promoted(key):
                         values_by_key.setdefault(key, []).append(float(value))
+                    if key in TOKEN_USAGE_METRICS:
+                        ep = info.get("_episode", 0) if is_multiturn else 0
+                        token_by_episode.setdefault(ep, {}).setdefault(key, []).append(
+                            float(value)
+                        )
         for key, values in values_by_key.items():
             result_acc["raw_metrics"].setdefault((key, "none"), []).append(mean(values))
+        for src_key, dst_key in TOKEN_USAGE_METRICS.items():
+            if is_multiturn:
+                ep_totals = [
+                    sum(ep_vals[src_key])
+                    for ep_vals in token_by_episode.values()
+                    if src_key in ep_vals
+                ]
+                if ep_totals:
+                    result_acc["raw_metrics"].setdefault((dst_key, "none"), []).append(
+                        mean(ep_totals)
+                    )
+            else:
+                vals = token_by_episode.get(0, {}).get(src_key)
+                if vals:
+                    result_acc["raw_metrics"].setdefault((dst_key, "none"), []).append(
+                        mean(vals)
+                    )
 
 
 def print_writeout(task: Task) -> None:
@@ -334,7 +380,7 @@ def _compute_task_aggregations(
         except KeyError:
             # Don't warn for expected, task-independent generation metrics added by
             # the backend; silently use their mean.
-            if not metric.startswith(ALWAYS_PROMOTED_PREFIXES + LENGTH_PREFIXES):
+            if not _is_promoted_metric_name(metric):
                 eval_logger.warning(
                     f"[{task.task_name}] No aggregation function defined for metric {metric}. Using mean."
                 )
@@ -351,7 +397,7 @@ def _compute_task_aggregations(
         # Promoted generation metrics are sparse by design (e.g. thinking length
         # exists only for well-formed reasoning), so they are left out of the
         # mismatch check below.
-        if not metric.startswith(ALWAYS_PROMOTED_PREFIXES + LENGTH_PREFIXES):
+        if not _is_promoted_metric_name(metric):
             metric_lens[metric_key] = len(items)
         sample_len = max(sample_len, len(items))
 

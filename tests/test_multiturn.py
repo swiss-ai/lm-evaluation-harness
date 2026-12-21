@@ -140,6 +140,56 @@ def test_multi_turn_episodes_are_numbered():
     assert seen == [[0, 1], [0, 1]]
 
 
+def test_multi_turn_token_usage_sums_turns_per_episode_and_averages_repeats():
+    class TokenUsageLM(LM):
+        def loglikelihood(self, requests):
+            raise NotImplementedError
+
+        def loglikelihood_rolling(self, requests):
+            raise NotImplementedError
+
+        def generate_until(self, requests):
+            for req in requests:
+                # Episode 0: turn 0 (10/20/50) + turn 1 (30/40/90) -> 40/60/140
+                # Episode 1: turn 0 (2/4/10)   + turn 1 (6/8/20)   ->  8/12/30
+                # Per-doc mean across episodes: 24 / 36 / 85
+                if req.episode == 0:
+                    toks = (10, 20, 50) if req.idx == 0 else (30, 40, 90)
+                else:
+                    toks = (2, 4, 10) if req.idx == 0 else (6, 8, 20)
+                req.length_info.append(
+                    {
+                        "thinking_tokens": toks[0],
+                        "output_tokens": toks[1],
+                        "total_tokens": toks[2],
+                    }
+                )
+            return [f"response to {req.arguments[0]}" for req in requests]
+
+    task = ToyMultiturnTask(
+        config={
+            "task": "toy_multiturn_tokens",
+            "output_type": "multi_turn_generate",
+            "test_split": "test",
+            "num_fewshot": 0,
+            "repeats": 2,
+            "metric_list": [{"metric": "acc", "aggregation": "mean"}],
+            "generation_kwargs": {"until": []},
+            "metadata": {"version": 1},
+        }
+    )
+    results = evaluate(
+        lm=TokenUsageLM(),
+        task_dict={"toy_multiturn_tokens": task},
+        limit=1,
+        bootstrap_iters=0,
+    )
+    metrics = results["results"]["toy_multiturn_tokens"]
+    assert metrics["avg_thinking_tokens,none"] == 24.0
+    assert metrics["avg_output_tokens,none"] == 36.0
+    assert metrics["avg_total_tokens,none"] == 85.0
+
+
 def test_simple_evaluate_applies_overrides_to_flat_multiturn_task_mapping():
     task = ToyMultiturnTask(
         config={

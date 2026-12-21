@@ -20,6 +20,7 @@ from lm_eval.api.registry import register_model
 from lm_eval.models.api_models import (
     Generation,
     JsonChatStr,
+    _nonneg_int,
     request_key,
     rollout_seed,
 )
@@ -211,6 +212,11 @@ class _Request:
     # digest of the request's messages.
     scope: tuple | None = None
     history_digest: str | None = None
+    # Cumulative token usage across phase 1 (and phase 2 after-think prefill).
+    input_tokens: int = 0
+    output_tokens: int = 0
+    total_tokens: int = 0
+    has_usage: bool = False
 
 
 @register_model("apertus2-completions")
@@ -582,6 +588,36 @@ class Apertus2Completions(LocalChatCompletion):
                 if isinstance(item, self._lib.Think) and not item.open
             ]
 
+    @staticmethod
+    def _record_usage(request: _Request, response: Any) -> None:
+        if not isinstance(response, dict):
+            return
+        choice = _first_choice(response)
+        usage = response.get("usage") if isinstance(response.get("usage"), dict) else {}
+        comp_toks = None
+        if (
+            choice is not None
+            and isinstance(choice.get("token_ids"), list)
+            and all(type(i) is int for i in choice["token_ids"])
+        ):
+            comp_toks = len(choice["token_ids"])
+        if comp_toks is None:
+            comp_toks = _nonneg_int(usage.get("completion_tokens"))
+        if comp_toks is None:
+            # No completion token count from token_ids or usage (e.g. error/malformed
+            # response): don't fabricate output_tokens=0 from local prompt_ids.
+            return
+        prompt_toks = _nonneg_int(usage.get("prompt_tokens"))
+        if prompt_toks is None and request.prompt_ids is not None:
+            prompt_toks = len(request.prompt_ids)
+        total_toks = _nonneg_int(usage.get("total_tokens"))
+        if total_toks is None:
+            total_toks = (prompt_toks or 0) + comp_toks
+        request.input_tokens += prompt_toks or 0
+        request.output_tokens += comp_toks
+        request.total_tokens += total_toks
+        request.has_usage = True
+
     # Send hooks: one or two requests per generation, one combined response
 
     def _send(self, payload: dict) -> dict:
@@ -589,9 +625,11 @@ class Apertus2Completions(LocalChatCompletion):
         if request.prompt_ids is None:
             return self._response(request)
         response = self._post(payload)
+        self._record_usage(request, response)
         second_payload = self._phase_two_payload(request, payload, response)
         if second_payload is not None:
             response = self._post(second_payload)
+            self._record_usage(request, response)
         return self._response(request, response, sent=True)
 
     async def _asend(self, session, payload: dict) -> dict:
@@ -599,9 +637,11 @@ class Apertus2Completions(LocalChatCompletion):
         if request.prompt_ids is None:
             return self._response(request)
         response = await self._apost(session, payload)
+        self._record_usage(request, response)
         second_payload = self._phase_two_payload(request, payload, response)
         if second_payload is not None:
             response = await self._apost(session, second_payload)
+            self._record_usage(request, response)
         return self._response(request, response, sent=True)
 
     def _phase_two_payload(
@@ -716,10 +756,24 @@ class Apertus2Completions(LocalChatCompletion):
         if self.answer_frame == "claim" and finish_reason == "length":
             # As the RL math reward: an answer cut at the token limit scores nothing.
             answer = ""
+        think_items = [item for item in items if isinstance(item, self._lib.Think)]
+        think_tokens = (
+            len(self.encoding.encode_items(think_items))
+            if think_items
+            else (0 if sent and not failed else None)
+        )
         self._remember(request, answer, items)
         return {
             "choices": [
-                self._choice(request, answer, finish_reason, raw, thinks, replies)
+                self._choice(
+                    request,
+                    answer,
+                    finish_reason,
+                    raw,
+                    thinks,
+                    replies,
+                    think_tokens=think_tokens,
+                )
             ]
         }
 
@@ -791,6 +845,8 @@ class Apertus2Completions(LocalChatCompletion):
         raw: str,
         thinks: list,
         replies: list,
+        *,
+        think_tokens: int | None = None,
     ) -> dict:
         """Synthetic completion choice with the per-sample info."""
         info = request.info
@@ -803,9 +859,18 @@ class Apertus2Completions(LocalChatCompletion):
         generated = [*thinks, *replies]
         info["response_length_words"] = sum(len(text.split()) for text in generated)
         info["response_length_chars"] = sum(map(len, generated))
+        if request.has_usage:
+            info["input_tokens"] = request.input_tokens
+            info["output_tokens"] = request.output_tokens
+            info["total_tokens"] = request.total_tokens
+            info["response_length_tokens"] = request.output_tokens
+        if think_tokens is not None:
+            info["thinking_tokens"] = think_tokens
         if info["thinking_format_correct"]:
             info["thinking_length_words"] = sum(len(text.split()) for text in thinks)
             info["thinking_length_chars"] = sum(map(len, thinks))
+            if think_tokens is not None:
+                info["thinking_length_tokens"] = think_tokens
         info["apertus2_prefill_mode"] = (
             self.prefill if request.prefix is not None else "none"
         )

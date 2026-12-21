@@ -396,13 +396,87 @@ def test_promoted_metrics_aggregate_as_means_without_warning(caplog):
     raw_metrics = {
         ("generation_custom", "none"): [0, 1],
         ("thinking_format_correct", "none"): [1, 1],
+        ("avg_thinking_tokens", "none"): [100.0, 200.0],
+        ("avg_output_tokens", "none"): [150.0, 250.0],
+        ("avg_total_tokens", "none"): [300.0, 400.0],
         ("other_metric", "none"): [2, 4],
     }
     with caplog.at_level("WARNING"):
         metrics, _ = _compute_task_aggregations(task, raw_metrics, bootstrap_iters=0)
     assert metrics["generation_custom,none"] == 0.5
+    assert metrics["avg_thinking_tokens,none"] == 150.0
+    assert metrics["avg_output_tokens,none"] == 200.0
+    assert metrics["avg_total_tokens,none"] == 350.0
     assert metrics["other_metric,none"] == 3
     warned = [
         r.getMessage() for r in caplog.records if "No aggregation" in r.getMessage()
     ]
     assert len(warned) == 1 and "other_metric" in warned[0]
+
+
+def test_token_usage_always_promoted_single_turn():
+    acc = _result_acc(
+        [
+            _inst(
+                [
+                    {"thinking_tokens": 80, "output_tokens": 100, "total_tokens": 200},
+                    {"thinking_tokens": 120, "output_tokens": 140, "total_tokens": 240},
+                ],
+                repeats=2,
+            ),
+            _inst(
+                [
+                    {"output_tokens": 50, "total_tokens": 150},  # no thinking_tokens
+                ],
+                repeats=1,
+            ),
+        ]
+    )
+    promote_generation_info_metrics(acc, include_length=False)
+    assert acc["raw_metrics"][("avg_thinking_tokens", "none")] == [100.0]
+    assert acc["raw_metrics"][("avg_output_tokens", "none")] == [120.0, 50.0]
+    assert acc["raw_metrics"][("avg_total_tokens", "none")] == [220.0, 150.0]
+
+
+def test_token_usage_sums_turns_per_episode_on_multiturn():
+    acc = _result_acc(
+        [
+            # Doc 0, episode 0: 2 turns -> sum thinking=150, output=200, total=500
+            # Doc 0, episode 1: 2 turns -> sum thinking=50, output=100, total=300
+            # Per-doc mean across episodes: thinking=100, output=150, total=400
+            _inst(
+                [
+                    {
+                        "_episode": 0,
+                        "thinking_tokens": 100,
+                        "output_tokens": 120,
+                        "total_tokens": 220,
+                    },
+                    {
+                        "_episode": 0,
+                        "thinking_tokens": 50,
+                        "output_tokens": 80,
+                        "total_tokens": 280,
+                    },
+                    {
+                        "_episode": 1,
+                        "thinking_tokens": 20,
+                        "output_tokens": 40,
+                        "total_tokens": 120,
+                    },
+                    {
+                        "_episode": 1,
+                        "thinking_tokens": 30,
+                        "output_tokens": 60,
+                        "total_tokens": 180,
+                    },
+                ],
+                doc_id=0,
+            ),
+        ],
+        output_type="multi_turn_generate",
+    )
+    promote_generation_info_metrics(acc, include_length=False)
+    assert acc["raw_metrics"][("avg_thinking_tokens", "none")] == [100.0]
+    assert acc["raw_metrics"][("avg_output_tokens", "none")] == [150.0]
+    assert acc["raw_metrics"][("avg_total_tokens", "none")] == [400.0]

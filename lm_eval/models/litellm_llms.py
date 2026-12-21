@@ -20,6 +20,7 @@ import logging
 from typing import TYPE_CHECKING
 
 from lm_eval.api.registry import register_model
+from lm_eval.models.api_models import with_finish_reasons
 from lm_eval.models.openai_completions import LocalChatCompletion
 
 
@@ -135,6 +136,8 @@ class LiteLLMChatCompletion(LocalChatCompletion):
                     outputs=outputs, tokens=messages, ctxlens=ctxlens
                 )
             )
+            if generate:
+                answers = with_finish_reasons(answers, outputs)
             if cache_keys:
                 for res, cache in zip(answers, cache_keys, strict=True):
                     if res is not None:

@@ -1112,3 +1112,79 @@ def test_explicit_attempt_identity_survives_reordering(synthetic):
         request.repeat_index = index
     _, sent = run(model, requests, [answer(model.encoding, lib.Reply(payload="A"))] * 3)
     assert [p["seed"] for p in sent] == [seed(i, base=7) for i in (2, 0, 1)]
+
+
+def test_token_usage_single_phase_truncated_and_bad_responses(synthetic):
+    model = make(synthetic)
+    enc = model.encoding
+
+    # Normal think + reply: all token usage fields populated.
+    think = lib.Think(payload="step by step")
+    normal = chat_request(QUESTION)
+    normal_resp = answer(enc, think, lib.Reply(payload="42"))
+    # Truncated mid-thought: thinking_tokens recorded, thinking_length_tokens omitted.
+    open_think = lib.Think(payload="still thinking", open=True)
+    truncated = chat_request(QUESTION)
+    trunc_resp = completion(enc, native(enc, open_think), length=True)
+    # Reply only (no thinking): thinking_tokens == 0.
+    no_think = chat_request(QUESTION)
+    no_think_resp = answer(enc, lib.Reply(payload="direct"))
+    # Error / malformed responses without token_ids or usage: no fabricated usage.
+    err_req = chat_request(QUESTION)
+    empty_choice_req = chat_request(QUESTION)
+    bad_ids_req = chat_request(QUESTION)
+
+    run(
+        model,
+        [normal, truncated, no_think, err_req, empty_choice_req, bad_ids_req],
+        [
+            normal_resp,
+            trunc_resp,
+            no_think_resp,
+            {"object": "error"},
+            {"choices": [{"index": 0, "finish_reason": "stop"}]},
+            {"choices": [{"index": 0, "token_ids": [[1]], "finish_reason": "stop"}]},
+        ],
+    )
+
+    n_info = normal.length_info[0]
+    expected_think = len(enc.encode_items([think]))
+    assert n_info["output_tokens"] == len(normal_resp["choices"][0]["token_ids"])
+    assert n_info["response_length_tokens"] == n_info["output_tokens"]
+    assert n_info["total_tokens"] == n_info["input_tokens"] + n_info["output_tokens"]
+    assert n_info["thinking_tokens"] == expected_think
+    assert n_info["thinking_length_tokens"] == expected_think
+
+    t_info = truncated.length_info[0]
+    assert t_info["thinking_tokens"] == len(enc.encode_items([open_think]))
+    assert "thinking_length_tokens" not in t_info
+    assert t_info["output_tokens"] == len(trunc_resp["choices"][0]["token_ids"])
+
+    assert no_think.length_info[0]["thinking_tokens"] == 0
+
+    for bad_req in (err_req, empty_choice_req, bad_ids_req):
+        bad_info = bad_req.length_info[0]
+        assert "output_tokens" not in bad_info
+        assert "total_tokens" not in bad_info
+        assert "thinking_tokens" not in bad_info
+
+
+def test_token_usage_sums_after_think_phases(synthetic):
+    model = make(synthetic)
+    enc = model.encoding
+    p1 = phase_one(enc, think="check options")
+    p2_ids = enc.encode_text(" A.") + [enc.controls.output_end]
+    p2 = completion(enc, p2_ids, stop=enc.controls.wait)
+    req = chat_request(PREFILLED, until=["."])
+    result, sent = run(model, [req], [p1, p2])
+    assert result == [" A"] and len(sent) == 2
+    info = req.length_info[0]
+    expected_out = len(p1["choices"][0]["token_ids"]) + len(
+        p2["choices"][0]["token_ids"]
+    )
+    assert info["output_tokens"] == expected_out
+    assert info["response_length_tokens"] == expected_out
+    assert info["total_tokens"] == info["input_tokens"] + expected_out
+    assert info["thinking_tokens"] == len(
+        enc.encode_items([lib.Think(payload="check options")])
+    )
