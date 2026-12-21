@@ -24,6 +24,9 @@ def _clean_judge_env(monkeypatch):
         "ALPACA_EVAL_JUDGE_MODEL",
         "ARENA_HARD_JUDGE_MODEL",
         "JUDGE_MODEL_PREFIX",
+        "OPENAI_API_BASE",
+        "OPENAI_API_KEY",
+        "IS_ALPACA_EVAL_2",
     ):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("USER", "ymetz")
@@ -51,7 +54,7 @@ def test_alpaca_eval_uses_judge_api_base_and_key(monkeypatch):
             return [self._value]
 
     class _FakeDF:
-        columns = ["length_controlled_winrate"]
+        columns = ("length_controlled_winrate",)
 
         def __getitem__(self, key):
             return _FakeRow(42.0)
@@ -155,11 +158,7 @@ def test_arena_hard_rate_limiter_uses_judge_api_base(monkeypatch, arena_mod):
     )
 
     with patch.object(arena_mod, "acquire_judge_rate_limit") as acquire:
-        uid, round_num, content = arena_mod._judge_call(
-            fake_client, "u1", 1, "prompt"
-        )
+        uid, round_num, content = arena_mod._judge_call(fake_client, "u1", 1, "prompt")
 
     assert (uid, round_num, content) == ("u1", 1, "[[A>B]]")
-    acquire.assert_called_once_with(
-        "http://127.0.0.1:8000/v1:google/gemma-4-31B-it"
-    )
+    acquire.assert_called_once_with("http://127.0.0.1:8000/v1:google/gemma-4-31B-it")
