@@ -132,7 +132,7 @@ class JudgeEndpoint:
     def chat_completions_url(self) -> str:
         if not self.api_base:
             raise ValueError("Judge API base URL is required for HTTP requests.")
-        return f"{self.api_base}/chat/completions"
+        return f"{self.api_base.rstrip('/')}/chat/completions"
 
 
 def _username() -> str:

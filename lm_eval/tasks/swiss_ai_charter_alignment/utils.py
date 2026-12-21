@@ -985,12 +985,12 @@ def _category_label(group_type: str, group_key: str, rows: list[dict[str, Any]])
 
 
 def _run_judging(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    if not items:
+        return []
+
     cache_key = _items_cache_key(items)
     if cache_key in _JUDGE_CACHE:
         return _JUDGE_CACHE[cache_key]
-
-    if not items:
-        return []
 
     model = _judge_model()
     client = _judge_client()
@@ -1033,12 +1033,12 @@ def _run_pairwise_judging(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
         )
         return []
 
+    if not referenced_items:
+        return []
+
     cache_key = _items_cache_key(referenced_items)
     if cache_key in _PAIRWISE_CACHE:
         return _PAIRWISE_CACHE[cache_key]
-
-    if not referenced_items:
-        return []
 
     model = _judge_model()
     client = _judge_client()
