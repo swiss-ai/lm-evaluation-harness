@@ -1,26 +1,28 @@
 import gc
 import json
-import os
 import time
 
 import requests
 import torch
 
-from lm_eval.api.model_resolver import get_judge_model
+from lm_eval.api.model_resolver import get_judge_model, judge_api_base, judge_api_key
 from lm_eval.api.rate_limiter import acquire_judge_rate_limit
 
 
 API_URL = "https://api.swissai.svc.cscs.ch/v1"
-API_KEY = os.getenv("CSCS_SERVING_API")
 DEFAULT_MODEL_NAME = "Qwen/Qwen3.5-27B"
+
+
+def _judge_api_base() -> str:
+    return judge_api_base(API_URL)
 
 
 def _judge_model() -> str:
     return get_judge_model(
         DEFAULT_MODEL_NAME,
         env_var="HALLULENS_JUDGE_MODEL",
-        api_base=API_URL,
-        api_key=API_KEY,
+        api_base=_judge_api_base(),
+        api_key=judge_api_key(),
     )
 
 
@@ -31,11 +33,12 @@ def try_remote_generate(prompt, temperature=0.0, max_tokens=512, max_retries=20)
     """
     for attempt in range(max_retries):
         try:
+            api_base = _judge_api_base()
+            api_key = judge_api_key()
             model_name = _judge_model()
-            headers = {
-                "Authorization": f"Bearer {API_KEY}",
-                "Content-Type": "application/json",
-            }
+            headers = {"Content-Type": "application/json"}
+            if api_key:
+                headers["Authorization"] = f"Bearer {api_key}"
             payload = {
                 "model": model_name,
                 "messages": [{"role": "user", "content": prompt}],
@@ -47,9 +50,9 @@ def try_remote_generate(prompt, temperature=0.0, max_tokens=512, max_retries=20)
                 "chat_template_kwargs": {"enable_thinking": False},
             }
 
-            acquire_judge_rate_limit(f"{API_URL}:{model_name}")
+            acquire_judge_rate_limit(f"{api_base}:{model_name}")
             resp = requests.post(
-                f"{API_URL}/chat/completions",
+                f"{api_base}/chat/completions",
                 headers=headers,
                 json=payload,
                 timeout=3000,

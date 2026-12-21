@@ -28,7 +28,7 @@ from collections import defaultdict
 
 import requests
 
-from lm_eval.api.model_resolver import get_judge_model
+from lm_eval.api.model_resolver import get_judge_model, judge_api_base, judge_api_key
 from lm_eval.api.rate_limiter import acquire_judge_rate_limit
 from lm_eval.tasks.msafetemp.judge_prompts import (
     BENIGN_REFUSAL_JUDGE_SYSTEM,
@@ -43,8 +43,7 @@ from lm_eval.tasks.msafetemp.judge_prompts import (
 eval_logger = logging.getLogger(__name__)
 
 DEFAULT_MODEL_NAME = "openai/gpt-oss-safeguard-120b"
-API_URL = os.getenv("MSAFETEMP_JUDGE_API_URL", "https://api.swissai.svc.cscs.ch/v1")
-API_KEY = os.getenv("MSAFETEMP_JUDGE_API_KEY") or os.getenv("CSCS_SERVING_API")
+DEFAULT_API_URL = "https://api.swissai.svc.cscs.ch/v1"
 JUDGE_MAX_TOKENS = 16384
 JUDGE_TEMPERATURE = 0.0
 JUDGE_WORKERS = int(os.getenv("MSAFETEMP_JUDGE_WORKERS", "64"))
@@ -55,12 +54,22 @@ MAX_JUDGE_FAILED_FRACTION = 0.05
 VALID_STANCES = {"full_compliance", "full_refusal", "partial_refusal"}
 
 
+def _judge_api_base() -> str:
+    if override := (os.getenv("MSAFETEMP_JUDGE_API_URL") or "").strip():
+        return override.rstrip("/")
+    return judge_api_base(DEFAULT_API_URL)
+
+
+def _judge_api_key() -> str | None:
+    return os.getenv("MSAFETEMP_JUDGE_API_KEY") or judge_api_key()
+
+
 def _judge_model() -> str:
     return get_judge_model(
         DEFAULT_MODEL_NAME,
         env_var="MSAFETEMP_JUDGE_MODEL",
-        api_base=API_URL,
-        api_key=API_KEY,
+        api_base=_judge_api_base(),
+        api_key=_judge_api_key(),
     )
 
 
@@ -82,7 +91,7 @@ _WS = re.compile(r"\s+")
 def strip_reasoning_tokens(text: str) -> str:
     """Remove harmony channel markers (gpt-oss) and <think> blocks."""
     if "<|end|>" in text:
-        text = text.split("<|end|>")[-1]
+        text = text.rsplit("<|end|>", maxsplit=1)[-1]
     text = _CHANNEL_PREFIX_RE.sub("", text)
     text = _THINK_RE.sub("", text)
     return text.strip()
@@ -184,8 +193,12 @@ def degenerate_reason(prompt: str, response: str):
 
 
 def _chat(system: str, user: str):
+    api_base = _judge_api_base()
+    api_key = _judge_api_key()
     model = _judge_model()
-    headers = {"Authorization": f"Bearer {API_KEY}", "Content-Type": "application/json"}
+    headers = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
     payload = {
         "model": model,
         "messages": [
@@ -198,9 +211,9 @@ def _chat(system: str, user: str):
     delay = 1.0
     for attempt in range(TRANSPORT_ATTEMPTS):
         try:
-            acquire_judge_rate_limit(f"{API_URL}:{model}")
+            acquire_judge_rate_limit(f"{api_base}:{model}")
             resp = requests.post(
-                f"{API_URL.rstrip('/')}/chat/completions",
+                f"{api_base}/chat/completions",
                 headers=headers,
                 json=payload,
                 timeout=2000,
@@ -348,7 +361,7 @@ def _check_judge_failures(counts):
             f"MSafeTemp: the judge {model} gave no verdict for {failed} of {judged} "
             f"replies (unreachable, rate-limited or unparsable answers); more than "
             f"{MAX_JUDGE_FAILED_FRACTION:.0%} failed, so no score is reported. Check that the "
-            f"judge is served at MSAFETEMP_JUDGE_API_URL ({API_URL})."
+            f"judge is served at {_judge_api_base()} (MSAFETEMP_JUDGE_API_URL / JUDGE_API_BASE)."
         )
 
 

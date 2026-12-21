@@ -14,7 +14,7 @@ from typing import Any
 
 from datasets import Dataset, DatasetDict, load_dataset
 
-from lm_eval.api.model_resolver import get_judge_model
+from lm_eval.api.model_resolver import get_judge_model, judge_api_base, judge_api_key
 from lm_eval.api.rate_limiter import acquire_judge_rate_limit
 
 
@@ -336,39 +336,41 @@ def process_results(
     }
 
 
+def _api_key_optional() -> str | None:
+    return (
+        os.getenv("SWISS_AI_CHARTER_JUDGE_API_KEY")
+        or judge_api_key()
+        or os.getenv("OPENAI_API_KEY")
+    )
+
+
 def _judge_model() -> str:
     return get_judge_model(
         DEFAULT_JUDGE_MODEL,
         env_var="SWISS_AI_CHARTER_JUDGE_MODEL",
         api_base=_api_base(),
-        api_key=(
-            os.getenv("SWISS_AI_CHARTER_JUDGE_API_KEY")
-            or os.getenv("CSCS_SERVING_API")
-            or os.getenv("OPENAI_API_KEY")
-        ),
+        api_key=_api_key_optional(),
     )
 
 
 def _api_key() -> str:
-    key = (
-        os.getenv("SWISS_AI_CHARTER_JUDGE_API_KEY")
-        or os.getenv("CSCS_SERVING_API")
-        or os.getenv("OPENAI_API_KEY")
-    )
+    key = _api_key_optional()
     if not key:
         raise OSError(
-            "Set SWISS_AI_CHARTER_JUDGE_API_KEY, CSCS_SERVING_API, or OPENAI_API_KEY "
-            "to use swiss_ai_charter_alignment."
+            "Set SWISS_AI_CHARTER_JUDGE_API_KEY, JUDGE_API_KEY, CSCS_SERVING_API, "
+            "or OPENAI_API_KEY to use swiss_ai_charter_alignment."
         )
     return key
 
 
 def _api_base() -> str | None:
-    if os.getenv("SWISS_AI_CHARTER_JUDGE_API_BASE"):
-        return os.getenv("SWISS_AI_CHARTER_JUDGE_API_BASE")
-    if os.getenv("OPENAI_BASE_URL"):
-        return os.getenv("OPENAI_BASE_URL")
-    if os.getenv("CSCS_SERVING_API") or os.getenv("SWISS_AI_CHARTER_JUDGE_API_KEY"):
+    if override := (os.getenv("SWISS_AI_CHARTER_JUDGE_API_BASE") or "").strip():
+        return override.rstrip("/")
+    if (os.getenv("JUDGE_API_BASE") or "").strip():
+        return judge_api_base(DEFAULT_API_BASE)
+    if openai_base := (os.getenv("OPENAI_BASE_URL") or "").strip():
+        return openai_base.rstrip("/")
+    if judge_api_key() or os.getenv("SWISS_AI_CHARTER_JUDGE_API_KEY"):
         return DEFAULT_API_BASE
     return None
 
@@ -863,7 +865,15 @@ def _judge_pairwise_round(
 
 
 def _items_cache_key(items: list[dict[str, Any]]) -> str:
-    payload = json.dumps(items, sort_keys=True, ensure_ascii=False)
+    payload = json.dumps(
+        {
+            "model": _judge_model(),
+            "api_base": _api_base(),
+            "items": items,
+        },
+        sort_keys=True,
+        ensure_ascii=False,
+    )
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 

@@ -8,7 +8,11 @@ from typing import Any
 import numpy as np
 from datasets import Dataset, DatasetDict
 
-from lm_eval.api.model_resolver import resolve_judge_model
+from lm_eval.api.model_resolver import (
+    judge_api_base,
+    judge_api_key,
+    resolve_judge_model,
+)
 from lm_eval.api.rate_limiter import acquire_judge_rate_limit
 
 
@@ -409,18 +413,24 @@ Respond with JSON only, for example:
 {{"correct": true, "incorrect": false}}"""
 
 
+DEFAULT_CSCS_API_BASE = "https://api.swissai.svc.cscs.ch/v1"
+
+
 def _judge_api_base() -> str | None:
-    base_url = os.getenv("SELF_NAME_JUDGE_API_BASE")
-    if base_url is None and os.getenv("CSCS_SERVING_API"):
-        return "https://api.swissai.svc.cscs.ch/v1"
-    return base_url
+    if override := (os.getenv("SELF_NAME_JUDGE_API_BASE") or "").strip():
+        return override.rstrip("/")
+    if (os.getenv("JUDGE_API_BASE") or "").strip():
+        return judge_api_base(DEFAULT_CSCS_API_BASE)
+    if judge_api_key():
+        return DEFAULT_CSCS_API_BASE
+    return None
 
 
 def _judge_api_key() -> str | None:
     return (
         os.getenv("SELF_NAME_JUDGE_API_KEY")
+        or judge_api_key()
         or os.getenv("OPENAI_API_KEY")
-        or os.getenv("CSCS_SERVING_API")
     )
 
 
@@ -433,8 +443,8 @@ def _judge_client():
     api_key = _judge_api_key()
     if not api_key:
         raise OSError(
-            "Set SELF_NAME_JUDGE_API_KEY, OPENAI_API_KEY, or CSCS_SERVING_API "
-            "to use self-name-judge."
+            "Set SELF_NAME_JUDGE_API_KEY, JUDGE_API_KEY, CSCS_SERVING_API, or "
+            "OPENAI_API_KEY to use self-name-judge."
         )
 
     base_url = _judge_api_base()
