@@ -73,6 +73,7 @@ def test_mt_bench_default_judge_model_uses_cscs_user_scope(monkeypatch):
     monkeypatch.delenv("MT_BENCH_JUDGE_MODEL", raising=False)
     monkeypatch.delenv("MT_BENCH_JUDGE_API_BASE", raising=False)
     monkeypatch.delenv("JUDGE_API_BASE", raising=False)
+    monkeypatch.delenv("JUDGE_MODEL_PREFIX", raising=False)
     monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
     monkeypatch.setenv("CSCS_SERVING_API", "test-key")
     monkeypatch.setenv("USER", "ymetz")
@@ -84,6 +85,7 @@ def test_mt_bench_default_judge_model_uses_cscs_user_scope(monkeypatch):
 def test_mt_bench_judge_api_base_and_key_precedence(monkeypatch):
     monkeypatch.delenv("MT_BENCH_JUDGE_API_BASE", raising=False)
     monkeypatch.delenv("MT_BENCH_JUDGE_API_KEY", raising=False)
+    monkeypatch.delenv("JUDGE_MODEL_PREFIX", raising=False)
     monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.delenv("CSCS_SERVING_API", raising=False)

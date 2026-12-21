@@ -11,7 +11,12 @@ import time
 from pathlib import Path
 from typing import Any
 
-from lm_eval.api.model_resolver import get_judge_model, judge_api_base, judge_api_key
+from lm_eval.api.model_resolver import (
+    DEFAULT_CSCS_API_BASE,
+    get_judge_model,
+    judge_api_base,
+    judge_api_key,
+)
 from lm_eval.api.rate_limiter import acquire_judge_rate_limit
 
 
@@ -19,7 +24,6 @@ eval_logger = logging.getLogger(__name__)
 
 DATA_DIR = Path(__file__).parent / "data"
 JUDGE_PROMPT_FILE = DATA_DIR / "judge_prompts.jsonl"
-DEFAULT_CSCS_API_BASE = "https://api.swissai.svc.cscs.ch/v1"
 DEFAULT_JUDGE_MODEL = "Qwen/Qwen3.5-27B"
 NEED_REF_CATS = {"math", "reasoning", "coding", "arena-hard-200"}
 
@@ -40,10 +44,9 @@ def _load_judge_prompts() -> dict[str, dict[str, Any]]:
 
 
 def _judge_api_key_optional() -> str | None:
-    return (
-        os.getenv("MT_BENCH_JUDGE_API_KEY")
-        or judge_api_key()
-        or os.getenv("OPENAI_API_KEY")
+    return judge_api_key(
+        env_var="MT_BENCH_JUDGE_API_KEY",
+        fallback_env_vars=("OPENAI_API_KEY",),
     )
 
 
@@ -67,15 +70,12 @@ def _judge_api_key() -> str:
 
 
 def _judge_api_base() -> str | None:
-    if os.getenv("MT_BENCH_JUDGE_API_BASE"):
-        return os.getenv("MT_BENCH_JUDGE_API_BASE").strip().rstrip("/")
-    if os.getenv("JUDGE_API_BASE"):
-        return judge_api_base(DEFAULT_CSCS_API_BASE)
-    if os.getenv("OPENAI_BASE_URL"):
-        return os.getenv("OPENAI_BASE_URL").strip().rstrip("/")
-    if judge_api_key():
-        return DEFAULT_CSCS_API_BASE
-    return None
+    default = DEFAULT_CSCS_API_BASE if judge_api_key() else None
+    return judge_api_base(
+        default,
+        env_var="MT_BENCH_JUDGE_API_BASE",
+        fallback_env_vars=("OPENAI_BASE_URL",),
+    )
 
 
 def _judge_client():
@@ -209,7 +209,7 @@ def _append_judge_log(rows: list[dict[str, Any]]) -> None:
     if not path:
         return
     log_path = Path(path)
-    if log_path.parent != Path("."):
+    if log_path.parent != Path():
         log_path.parent.mkdir(parents=True, exist_ok=True)
     with log_path.open("a", encoding="utf-8") as f:
         for row in rows:
