@@ -59,8 +59,10 @@ scored       The answer is 4.
 ```
 
 - `response_length_*` covers the response span (reasoning **+** answer); always recorded.
-- `thinking_length_*` covers the thinking span — the same boundary the strip uses — and is
-  recorded **only for well-formed responses**, so a mis-attributed span is never measured.
+- `thinking_length_*` covers the thinking span unconditionally across all units
+  (`words`, `chars`, `tokens`): up to and including the last close when closed (even if
+  malformed), the full response when truncated mid-thought (`finish_reason == "length"`),
+  and `0` when the model stopped cleanly without opening a thinking block.
 
 > **Why this matters.** If the close token is wrong or unresolved, the reasoning is
 > **not** stripped and pollutes answer extraction. `thinking_format_has_close` and
@@ -153,8 +155,9 @@ nor via `autodetect_think_tokens=true`. That is the default.
 
 | Metric | Meaning |
 |--------|---------|
-| `response_length_words` / `_chars` / `_tokens` | The whole response (reasoning + answer). |
-| `thinking_length_words` / `_chars` / `_tokens` | The reasoning span: start of the generation up to and including the **last** close token. Recorded only when `thinking_format_correct = 1`. |
+| `response_length_words` / `_chars` | The whole response (reasoning + answer). Promoted with `--log_length_metrics`; summed per conversation episode on `multi_turn_generate`. |
+| `thinking_length_words` / `_chars` | Unconditional reasoning length (closed span, full response if truncated mid-thought, `0` if non-thinking). Promoted with `--log_length_metrics`; summed per conversation episode on `multi_turn_generate`. |
+| `input_tokens` / `response_length_tokens` / `thinking_length_tokens` / `total_tokens` | Token counts (prompt, output, unconditional thinking, and prompt + output). **Always promoted** when available; summed per conversation episode on `multi_turn_generate`. |
 
 **Thinking-format** (`thinking_format_*`, 0/1 per response) — a well-formedness signal,
 computed on the **current turn only**:
@@ -167,35 +170,49 @@ computed on the **current turn only**:
 
 ### Token counts (`_tokens`)
 
-`_tokens` is the only family whose provenance differs per backend:
+Token counts (`input_tokens`, `response_length_tokens`, `thinking_length_tokens`,
+`total_tokens`) are **always promoted** across all backends (`hf`, `vllm`, `sglang`, API,
+and Apertus 2), even without `--log_length_metrics`. All length units (`tokens`, `words`,
+`chars`) share the same **unconditional** semantics across every backend:
 
-| Backend | `response_length_tokens` | `thinking_length_tokens` |
-|---|---|---|
-| `hf`, integer close | Exact generated ids, bounded to the response; **excludes** the terminating EOS. | Exact (ids up to the close). |
-| `hf`, string close | Same as above. | Re-encode of the span. |
-| `vllm` | `len(output.outputs[0].token_ids)` — includes the stop-string tokens and the EOS, which the text does not. | Re-encode of the span. |
-| `sglang` | `meta_info.completion_tokens` — includes the terminating token; **omitted** when absent. | Re-encode of the span. |
+- **Closed thoughts** (even if malformed, e.g. missing open): measured up to and
+  including the last close (or server `reasoning_tokens`).
+- **Truncated mid-thought** (`finish_reason == "length"` with an open block): counts the
+  full response (`response_length_*`).
+- **Non-thinking responses** (stopped normally with no open block, on a tracked thinking
+  run): recorded as **`0`**.
+
+Provenance differs slightly per backend:
+
+| Backend | `response_length_tokens` | `thinking_length_tokens` | `total_tokens` |
+|---|---|---|---|
+| `hf`, integer close | Exact generated ids, bounded to the response; **excludes** the terminating EOS. | Exact (ids up to the close; full response on truncation; `0` if non-thinking). | Non-pad prompt tokens + `response_length_tokens`. |
+| `hf`, string close | Same as above. | Re-encode of the span (full response on truncation; `0` if non-thinking). | Non-pad prompt tokens + `response_length_tokens`. |
+| `vllm` | `len(output.outputs[0].token_ids)` — includes the stop-string tokens and the EOS, which the text does not. | Re-encode of the span (full response on truncation; `0` if non-thinking). | Prompt tokens + `response_length_tokens`. |
+| `sglang` | `meta_info.completion_tokens` — includes the terminating token; **omitted** when absent. | Re-encode of the span (full response on truncation; `0` if non-thinking). | `meta_info.prompt_tokens` (or input ids) + `response_length_tokens`. |
+| API / Apertus 2 | Server `usage.completion_tokens` (or native token ids on Apertus 2). | Server `usage.completion_tokens_details.reasoning_tokens` (or tokenizer fallback / native `Think` items on Apertus 2, including truncated thoughts and `0` if non-thinking). | Server `usage.total_tokens` (or `input_tokens + response_length_tokens`). |
 
 Consequences:
 
 - Per-sample `thinking ≤ response` holds **exactly** for `_chars` and `_words` (the
-  thinking span is a literal prefix of the response). For `_tokens` it holds only on the
-  `hf` integer-close path; elsewhere re-encoding the span in isolation can tokenize its
-  boundary differently and land 1–2 tokens over — most likely when the answer after the
-  close is very short.
-- `_tokens` can have a **smaller sample base** than `_chars`/`_words` (`sglang`, when
-  `completion_tokens` is absent).
-- **Prefer `_chars`** for strict ratios and for comparing across backends.
+  thinking span is a literal prefix of the response). For `_tokens` it holds on server
+  usage, Apertus 2, and the `hf` integer-close path; elsewhere re-encoding the span in
+  isolation can tokenize its boundary differently and land 1–2 tokens over — most likely
+  when the answer after the close is very short.
+- `response_length_tokens` (and `total_tokens`) can have a **smaller sample base** than
+  `_chars`/`_words` (`sglang` when `completion_tokens` is absent, or API responses
+  without `usage`).
+- **Prefer `_chars`** for strict well-formed ratios and for comparing across backends.
 
 ## Aggregation
 
 Where the numbers land:
 
-| Sink | Flag | Length | Format |
-|------|------|--------|--------|
-| Per-sample (`length_info` in `samples_*.jsonl`) | `--log_samples` | yes | yes |
-| Per-task (`results.json` + printed table) | length: `--log_length_metrics` | only with the flag | always |
-| W&B (native) | `--wandb_args` (uploads whatever was aggregated) | only with `--log_length_metrics` | always |
+| Sink | Flag | Text length (`_words`, `_chars`) | Token counts (`*_tokens`) | Format (`thinking_format_*`) |
+|------|------|----------------------------------|---------------------------|------------------------------|
+| Per-sample (`length_info` in `samples_*.jsonl`) | `--log_samples` | yes | yes | yes |
+| Per-task (`results.json` + printed table) | `--log_length_metrics` (text length only) | only with the flag | always | always |
+| W&B (native) | `--wandb_args` (uploads whatever was aggregated) | only with `--log_length_metrics` | always | always |
 
 "Always" still requires that the metrics are **tracked** (see
 [When things turn on](#when-things-turn-on)) and the relevant token resolved.
@@ -204,33 +221,35 @@ Aggregation is a per-task **mean over documents**, emitted under the `none` filt
 metric also gets a `_stderr,none` companion. **One value per doc**: the mean over that
 doc's responses *carrying the key* (so `repeats > 1` and multi-turn collapse to one).
 
-Two different denominators — the key design point:
+Unified unconditional semantics across all length units (`tokens`, `words`, `chars`):
 
-- **`response_length_*`** averages over **all** responses.
-- **`thinking_length_*`** averages over **well-formed responses only**
-  (`thinking_format_correct = 1`). Malformed responses simply do not carry the key, so
-  they leave its denominator rather than being counted as zero.
+- **`input_tokens`**, **`response_length_*`**, **`total_tokens`**, and
+  **`thinking_length_*`** cover **all** responses (closed thoughts including malformed,
+  truncated mid-thought responses counting full `response_length_*`, and `0` for
+  non-thinking responses on tracked thinking runs).
+- To inspect well-formed-only thinking lengths offline, filter `samples_*.jsonl` on
+  `thinking_format_correct == 1`.
 
 Cases:
 
 - **Not tracked** (no close token — the default, unless you pass `think_end_token=` or
-  `autodetect_think_tokens=true` — or `track_thinking_metrics=false`): only
-  `response_length_*` is emitted.
-- **Malformed — opened but never closed** (`has_close = 0`): no `thinking_length` for
-  that response; it still counts toward `response_length_*`. Because the strip keys off
-  the close, an unclosed block is **not** stripped — the reasoning stays in the scored text.
-- **A doc with no well-formed response** contributes no `thinking_length` value at all.
-- **Bases differ**, so the aggregate `thinking_length` is **not bounded by** the aggregate
-  `response_length` — it can exceed it when the well-formed responses are the long ones.
+  `autodetect_think_tokens=true` — or `track_thinking_metrics=false`): no
+  `thinking_length_*` is emitted locally (server-reported `reasoning_tokens` on API runs
+  is still recorded if returned).
+- **Truncated mid-thought** (`finish_reason == "length"` with an open block): counts its
+  full `response_length_*` toward `thinking_length_*`. Because the strip keys off the
+  close, an unclosed block is **not** stripped — the reasoning stays in the scored text.
+- **Unclosed without truncation** (opened and stopped early without closing): omitted from
+  `thinking_length_*` rather than counted as `0`.
 
 ### Direction of bias
 
-As the share of **malformed (opened-but-not-closed)** responses rises:
+As the share of **malformed / truncated (opened-but-not-closed)** responses rises:
 
 | Quantity | Direction | Why |
 |----------|-----------|-----|
 | `thinking_format_has_close`, `thinking_format_correct` | **down** | flagged 0 per malformed response — this is the signal you want |
-| `thinking_length_*` (aggregate) | **unbiased** | averaged over well-formed responses only; malformed ones leave the denominator, not counted as 0 |
+| `thinking_length_*` (aggregate) | **up (when truncated)** | unconditional: responses cut off at `max_gen_toks` mid-thought count their full `response_length_*` |
 | `response_length_*` | **unaffected / relatively high** | still counts every response in full, reasoning included |
 | **task score** | **likely deflated** | the un-stripped reasoning stays in the scored text and pollutes answer extraction |
 
@@ -244,9 +263,14 @@ the trailing `,none` is stripped: `gsm8k/thinking_format_correct`.
 
 For `multi_turn_generate`, each turn is a separate `generate_until` response and the task
 creates **one `Instance` per turn**, so the strip and the per-response length/format are
-measured **per turn**. At aggregation all turns of a document are grouped by `doc_id` and
-averaged into a **single per-doc value** — a 5-turn doc weighs the same as a 1-turn doc,
-not 5×.
+measured **per turn**. At aggregation:
+
+- **Length & token counts** (`input_tokens`, `response_length_*`, `thinking_length_*`,
+  `total_tokens`): turns within each conversation episode are **summed** to give the
+  per-conversation total (then averaged across repeated episodes when `repeats > 1`, and
+  across documents).
+- **Rate / 0–1 flags** (`thinking_format_*`, `generation_*`): all turns of a document are
+  grouped by `doc_id` and **averaged** into a single per-doc rate in `[0, 1]`.
 
 The open is searched in the **current turn only**: the model's generation plus, for
 prefill templates, that turn's own generation-prompt prefill. The rendered history is
@@ -256,10 +280,9 @@ multi-turn. On prefill templates `has_open` is ~always 1, so `correct` there eff
 tracks whether the turn *closed*.
 
 **Limitation — no cross-turn blocks.** A reasoning block that opens in one turn and
-closes in a *later* turn is never stitched together. Both turns read `correct = 0` (the
-opening turn never closes; the closing turn never opened this turn), so neither
-contributes a mis-attributed `thinking_length` — only their `response_length` counts.
-Prefill templates never hit this, since every turn re-opens its own block.
+closes in a *later* turn is never stitched together: both turns read `correct = 0` (the
+opening turn never closes; the closing turn never opened this turn). Prefill templates
+never hit this, since every turn re-opens its own block.
 
 ## Backend differences
 
@@ -296,9 +319,8 @@ output and there is nothing to trim.
 | `thinking_format_correct` is 0 everywhere, yet `has_close` is 1 | The open token **is** known but `has_open` reads 0 — the model never emits it and the prefill probe failed silently | No override for the probe today. Either read `has_close` directly, or drop the open (name only `think_end_token=`, without `autodetect_think_tokens=true`) so the metric degrades to close-only, where `correct == has_close` |
 | `thinking_format_has_close` is 0 everywhere and the model never seems to reason | A close is known, but the chat template defaults thinking **off** (`enable_thinking` was never forwarded to it) | On `hf`/`vllm`, pass `enable_thinking=true` to actually reason (`sglang` has no such argument — the template decides); or silence the metrics with `track_thinking_metrics=false` |
 | `has_open` is never emitted | No open token is known — the format metric degraded to close-only, so `correct == has_close` | Pass `think_start_token=` |
-| No `thinking_length_*` for a task | No response was well-formed | Check `thinking_format_correct` |
+| No `thinking_length_*` for a task | Tracking off, or all responses unclosed without truncation | Check `track_thinking_metrics` / `thinking_format_correct` |
 | `thinking_length_tokens` > `response_length_tokens` | Re-encode drift on the non-`hf`-integer paths | Use `_chars` |
-| Aggregate `thinking_length` > aggregate `response_length` | Different denominators, by design | See [Aggregation](#aggregation) |
 | No `length_info` at all in the samples | Responses were served from the `--use_cache` response cache, which skips generation | Re-run without a cache hit. `--cache_requests` is unaffected — it caches only request *building* |
 | No `thinking_*` metrics though the model thinks | `track_thinking_metrics=false`, or no close token is known | Pass `think_end_token=` / `track_thinking_metrics=true` |
 

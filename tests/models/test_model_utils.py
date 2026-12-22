@@ -367,9 +367,11 @@ class TestCheckSystemBoilerplate:
         [
             # Llama 3.x date boilerplate
             (
-                "<|bos|><|start_header_id|>system<|end_header_id|>\n\n"
-                "Cutting Knowledge Date: December 2023\n"
-                "Today Date: 26 Jul 2024\n\n",
+                (
+                    "<|bos|><|start_header_id|>system<|end_header_id|>\n\n"
+                    "Cutting Knowledge Date: December 2023\n"
+                    "Today Date: 26 Jul 2024\n\n"
+                ),
                 _LLAMA,
             ),
             # plain-text preamble
@@ -693,10 +695,15 @@ class TestComputeThinkingFormatInfo:
 
 class TestComputeGenerationLengthInfo:
     def test_response_length_basic(self):
-        info = compute_generation_length_info("one two three", token_ids=[1, 2, 3])
+        info = compute_generation_length_info(
+            "one two three", token_ids=[1, 2, 3], input_tokens=10
+        )
         assert info["response_length_words"] == 3
         assert info["response_length_chars"] == len("one two three")
         assert info["response_length_tokens"] == 3
+        assert info["input_tokens"] == 10
+        assert info["total_tokens"] == 13
+        assert "output_tokens" not in info
         assert "thinking_length_chars" not in info
 
     def test_no_close_omits_thinking_span(self):
@@ -799,6 +806,7 @@ class TestBuildLengthInfo:
         info = build_length_info(
             "<think>reason</think>ans",
             token_ids=[1, 2, 3],
+            input_tokens=7,
             think_start_token=OPEN_T,
             think_end_token=CLOSE_T,
             open_prefilled=False,
@@ -806,8 +814,86 @@ class TestBuildLengthInfo:
         )
         assert info["thinking_format_correct"] == 1
         assert info["response_length_tokens"] == 3
+        assert info["input_tokens"] == 7
+        assert info["total_tokens"] == 10
+        assert "output_tokens" not in info
         assert "thinking_length_chars" in info
         assert info["thinking_length_chars"] <= info["response_length_chars"]
+
+    def test_unconditional_thinking_length_tokens_across_cases(self):
+        class _Tok:
+            def encode(self, text, add_special_tokens=False):
+                return text.split()
+
+        tok = _Tok()
+        # Malformed (missing open) but closed: all units (words/chars/tokens) measured.
+        malformed = build_length_info(
+            "step one </think> ans",
+            token_ids=[1, 2, 3, 4],
+            input_tokens=5,
+            finish_reason="stop",
+            think_start_token=OPEN_T,
+            think_end_token=CLOSE_T,
+            tokenizer=tok,
+            open_prefilled=False,
+            track_thinking_metrics=True,
+        )
+        assert malformed["thinking_format_correct"] == 0
+        assert malformed["thinking_length_chars"] == len("step one </think>")
+        assert malformed["thinking_length_words"] == 3
+        assert malformed["thinking_length_tokens"] == 3  # ["step", "one", "</think>"]
+        assert malformed["response_length_tokens"] == 4
+        assert malformed["total_tokens"] == 9
+
+        # Truncated mid-thought: counts full response across all units.
+        truncated = build_length_info(
+            "<think>still thinking",
+            token_ids=[1, 2, 3, 4, 5],
+            input_tokens=10,
+            finish_reason="length",
+            think_start_token=OPEN_T,
+            think_end_token=CLOSE_T,
+            tokenizer=tok,
+            open_prefilled=False,
+            track_thinking_metrics=True,
+        )
+        assert truncated["thinking_format_correct"] == 0
+        assert truncated["thinking_length_chars"] == len("<think>still thinking")
+        assert truncated["thinking_length_words"] == 2
+        assert truncated["thinking_length_tokens"] == 5
+        assert truncated["response_length_tokens"] == 5
+        assert truncated["total_tokens"] == 15
+
+        # Non-thinking response (stopped cleanly without opening): 0 across all units.
+        no_think = build_length_info(
+            "direct answer",
+            token_ids=[1, 2],
+            input_tokens=6,
+            finish_reason="stop",
+            think_start_token=OPEN_T,
+            think_end_token=CLOSE_T,
+            tokenizer=tok,
+            open_prefilled=False,
+            track_thinking_metrics=True,
+        )
+        assert no_think["thinking_format_correct"] == 0
+        assert no_think["thinking_length_chars"] == 0
+        assert no_think["thinking_length_words"] == 0
+        assert no_think["thinking_length_tokens"] == 0
+
+        # Without tokenizer: tokens omitted (no selection bias), words/chars still measured.
+        no_tok = build_length_info(
+            "<think>still thinking",
+            token_ids=[1, 2, 3],
+            finish_reason="length",
+            think_start_token=OPEN_T,
+            think_end_token=CLOSE_T,
+            tokenizer=None,
+            open_prefilled=False,
+            track_thinking_metrics=True,
+        )
+        assert "thinking_length_tokens" not in no_tok
+        assert no_tok["thinking_length_chars"] == len("<think>still thinking")
 
     def test_malformed_omits_thinking_but_keeps_response(self):
         # open but no close -> correct=0 -> no thinking_length, response still measured.
@@ -845,8 +931,9 @@ class TestBuildLengthInfo:
         assert not any(k.startswith("thinking_") for k in info)
         assert info["response_length_chars"] == len("<think>reason</think>ans")
 
-    def test_tracked_keeps_the_reasoning_text_even_when_malformed(self):
-        # no open in the text and none prefilled -> correct=0, no lengths; the text stays.
+    def test_tracked_keeps_reasoning_text_and_lengths_when_malformed_closed(self):
+        # no open in the text and none prefilled -> correct=0, but thinking_length_*
+        # and thinking_text are still measured unconditionally up to the close.
         info = build_length_info(
             "reason</think>ans",
             think_start_token=OPEN_T,
@@ -855,7 +942,7 @@ class TestBuildLengthInfo:
             track_thinking_metrics=True,
         )
         assert info["thinking_format_correct"] == 0
-        assert "thinking_length_chars" not in info
+        assert info["thinking_length_chars"] == len("reason</think>")
         assert info["thinking_text"] == "reason</think>"
 
     def test_absent_open_degrades_to_close_only(self):

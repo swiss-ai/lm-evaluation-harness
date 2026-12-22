@@ -39,6 +39,7 @@ from lm_eval.models.utils import (
     check_system_boilerplate,
     compute_generation_length_info,
     compute_thinking_format_info,
+    compute_thinking_length_info,
     configure_pad_token,
     detect_open_prefilled,
     get_template_special_tokens,
@@ -1877,7 +1878,9 @@ class HFLM(TemplateLM):
             )
 
             cont_toks_list = cont.tolist()
-            for cont_toks, context in zip(cont_toks_list, contexts, strict=True):
+            for cont_toks, context, attn_mask in zip(
+                cont_toks_list, contexts, attn_masks, strict=True
+            ):
                 # discard context + left-padding toks if using causal decoder-only LM
                 if self.backend == "causal":
                     cont_toks = cont_toks[context_enc.shape[1] :]
@@ -1907,6 +1910,10 @@ class HFLM(TemplateLM):
                 # measurement must not break generation.
                 len_info: dict = {}
                 with contextlib.suppress(Exception):
+                    input_tokens = int(attn_mask.sum().item())
+                    finish_reason = (
+                        "length" if len(meas_toks) >= max_gen_toks else "stop"
+                    )
                     if isinstance(self.think_end_token, int):
                         # Int-token path: same length+format dict as build_length_info but
                         # with a token-id thinking span — keep the two in sync on any
@@ -1954,24 +1961,47 @@ class HFLM(TemplateLM):
                                 bool(prior) and int_has_close
                             )
                         len_info = compute_generation_length_info(
-                            gen_text, token_ids=meas_toks
+                            gen_text,
+                            token_ids=meas_toks,
+                            input_tokens=input_tokens,
                         )
-                        # Thinking span = up to and including the last close; `correct`
-                        # already implies `closes` is non-empty.
-                        if fmt.get("thinking_format_correct") == 1:
-                            n_think = closes[-1] + 1
-                            think_text = self.tok_decode(
-                                meas_toks[:n_think], skip_special_tokens=False
-                            )
-                            len_info["thinking_length_tokens"] = n_think
-                            len_info["thinking_length_words"] = len(think_text.split())
-                            len_info["thinking_length_chars"] = len(think_text)
+                        # Unconditional thinking lengths (words, chars, tokens): closed
+                        # (exact ids up to the last close, even if malformed), truncated
+                        # mid-thought (full response), or 0 for non-thinking.
+                        if self.track_thinking_metrics:
+                            if closes:
+                                n_think = closes[-1] + 1
+                                think_text = self.tok_decode(
+                                    meas_toks[:n_think], skip_special_tokens=False
+                                )
+                                len_info["thinking_length_tokens"] = n_think
+                                len_info["thinking_length_words"] = len(
+                                    think_text.split()
+                                )
+                                len_info["thinking_length_chars"] = len(think_text)
+                            else:
+                                len_info.update(
+                                    compute_thinking_length_info(
+                                        gen_text,
+                                        think_start_token=self.think_start_token,
+                                        open_prefilled=self.think_open_prefilled,
+                                        track_thinking_metrics=True,
+                                        tokenizer=self.tokenizer,
+                                        output_tokens=len_info.get(
+                                            "response_length_tokens"
+                                        ),
+                                        finish_reason=finish_reason,
+                                        has_close_boundary=True,
+                                    )
+                                )
                         len_info.update(fmt)
                     else:
                         # String-close path shares the common builder (format-first).
                         len_info = build_length_info(
                             gen_text,
                             token_ids=meas_toks,
+                            input_tokens=input_tokens,
+                            finish_reason=finish_reason,
                             think_start_token=self.think_start_token,
                             think_end_token=self.think_end_token,
                             tokenizer=self.tokenizer,

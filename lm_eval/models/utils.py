@@ -1281,6 +1281,14 @@ def postprocess_generated_text(
     return truncate_before_stops(generation, stop)
 
 
+def _nonneg_int(value: Any) -> int | None:
+    return (
+        value
+        if isinstance(value, int) and not isinstance(value, bool) and value >= 0
+        else None
+    )
+
+
 def compute_generation_length_info(
     raw_text: str,
     token_ids: Sequence | None = None,
@@ -1288,6 +1296,8 @@ def compute_generation_length_info(
     tokenizer: Any = None,
     measure_thinking: bool = True,
     include_thinking_text: bool = False,
+    input_tokens: int | None = None,
+    output_tokens: int | None = None,
 ) -> dict:
     """Length of a generation, and of its thinking span, for per-sample logging.
 
@@ -1295,11 +1305,16 @@ def compute_generation_length_info(
     thinking-mode scoring. The response covers the whole generation (reasoning + answer);
     the thinking span ends at the LAST ``think_end_token`` — the boundary the strip uses.
 
-    Always emits ``response_length_{words,chars}``, plus ``_tokens`` = ``len(token_ids)``
-    when given. Emits ``thinking_length_{words,chars}`` — plus ``_tokens``, a best-effort
-    re-encode, when ``tokenizer`` is given — only if ``measure_thinking`` and the text
-    contains a close. Callers set ``measure_thinking`` only for well-formed responses, so
-    the span is never mis-attributed (e.g. a turn closing a block opened in a prior turn).
+    Always emits ``response_length_{words,chars}``, plus ``response_length_tokens`` from
+    ``output_tokens`` or ``len(token_ids)`` when given, ``input_tokens`` when given, and
+    ``total_tokens`` = ``input_tokens + response_length_tokens`` when both are available.
+    Emits ``thinking_length_{words,chars}`` — plus ``thinking_length_tokens``, a
+    best-effort re-encode, when ``tokenizer`` is given — only if ``measure_thinking``
+    and the text contains a close. Callers set ``measure_thinking`` only for well-formed
+    responses, so the word/char span is never mis-attributed (e.g. a turn closing a block
+    opened in a prior turn); unconditional ``thinking_length_tokens`` (including
+    malformed-but-closed, truncated mid-thought, and 0-thinking) is handled by
+    :func:`compute_thinking_length_tokens` / :func:`build_length_info`.
 
     With ``include_thinking_text`` it also emits ``thinking_text``: the generation up to
     and including the LAST ``think_end_token``, as the model wrote it. The strip drops
@@ -1317,8 +1332,16 @@ def compute_generation_length_info(
     with contextlib.suppress(Exception):
         info["response_length_words"] = len(raw_text.split())
         info["response_length_chars"] = len(raw_text)
-        if token_ids is not None:
-            info["response_length_tokens"] = len(token_ids)
+        n_in = _nonneg_int(input_tokens)
+        n_out = _nonneg_int(output_tokens)
+        if n_out is None and token_ids is not None:
+            n_out = len(token_ids)
+        if n_in is not None:
+            info["input_tokens"] = n_in
+        if n_out is not None:
+            info["response_length_tokens"] = n_out
+        if n_in is not None and n_out is not None:
+            info["total_tokens"] = n_in + n_out
         if think_end_token and think_end_token in raw_text:
             # up to and including the LAST close, matching the strip
             thinking_text = raw_text.rsplit(think_end_token, 1)[0] + think_end_token
@@ -1334,6 +1357,99 @@ def compute_generation_length_info(
                             tokenizer.encode(thinking_text, add_special_tokens=False)
                         )
     return info
+
+
+def compute_thinking_length_info(
+    raw_text: str,
+    *,
+    think_start_token: str | None = None,
+    think_end_token: str | None = None,
+    open_prefilled: bool = False,
+    track_thinking_metrics: bool = False,
+    tokenizer: Any = None,
+    output_tokens: int | None = None,
+    finish_reason: str | None = None,
+    has_close_boundary: bool = False,
+) -> dict[str, int]:
+    """Unconditional per-response ``thinking_length_{words,chars,tokens}`` across all backends.
+
+    Covers closed thoughts (even if malformed, e.g. missing open), truncated mid-thought
+    responses (``finish_reason == "length"`` with an open -> full response lengths), and
+    non-thinking responses (``finish_reason != "length"`` with no open -> ``0``).
+
+    On string-close paths (``has_close_boundary=False``), ``thinking_length_tokens`` is
+    gated on ``tokenizer is not None`` so we never emit token counts only for
+    truncated/non-thinking outliers while omitting normal closed-thinking responses
+    (words/chars need no tokenizer and are always measured). On token-id close paths
+    (HF integer close, ``has_close_boundary=True``), callers handle the closed case
+    directly via exact token ids and call this helper for the unclosed truncated /
+    non-thinking cases. Never raises.
+    """
+    if not track_thinking_metrics:
+        return {}
+    if not has_close_boundary and not think_end_token:
+        return {}
+    out: dict[str, int] = {}
+    with contextlib.suppress(Exception):
+        if think_end_token and think_end_token in raw_text:
+            thinking_text = raw_text.rsplit(think_end_token, 1)[0] + think_end_token
+            out["thinking_length_words"] = len(thinking_text.split())
+            out["thinking_length_chars"] = len(thinking_text)
+            if tokenizer is not None:
+                with contextlib.suppress(Exception):
+                    out["thinking_length_tokens"] = len(
+                        tokenizer.encode(thinking_text, add_special_tokens=False)
+                    )
+            return out
+        has_open = open_prefilled or bool(
+            think_start_token and think_start_token in raw_text
+        )
+        can_count_tokens = has_close_boundary or tokenizer is not None
+        if finish_reason == "length" and has_open:
+            out["thinking_length_words"] = len(raw_text.split())
+            out["thinking_length_chars"] = len(raw_text)
+            if can_count_tokens:
+                n_out = _nonneg_int(output_tokens)
+                if n_out is not None:
+                    out["thinking_length_tokens"] = n_out
+                elif tokenizer is not None:
+                    with contextlib.suppress(Exception):
+                        out["thinking_length_tokens"] = len(
+                            tokenizer.encode(raw_text, add_special_tokens=False)
+                        )
+        elif finish_reason is not None and finish_reason != "length" and not has_open:
+            out["thinking_length_words"] = 0
+            out["thinking_length_chars"] = 0
+            if can_count_tokens:
+                out["thinking_length_tokens"] = 0
+    return out
+
+
+def compute_thinking_length_tokens(
+    raw_text: str,
+    *,
+    think_start_token: str | None = None,
+    think_end_token: str | None = None,
+    open_prefilled: bool = False,
+    track_thinking_metrics: bool = False,
+    tokenizer: Any = None,
+    output_tokens: int | None = None,
+    finish_reason: str | None = None,
+    has_close_boundary: bool = False,
+) -> int | None:
+    """Unconditional per-response ``thinking_length_tokens`` (token-only view of
+    :func:`compute_thinking_length_info`, used by API usage fallback)."""
+    return compute_thinking_length_info(
+        raw_text,
+        think_start_token=think_start_token,
+        think_end_token=think_end_token,
+        open_prefilled=open_prefilled,
+        track_thinking_metrics=track_thinking_metrics,
+        tokenizer=tokenizer,
+        output_tokens=output_tokens,
+        finish_reason=finish_reason,
+        has_close_boundary=has_close_boundary,
+    ).get("thinking_length_tokens")
 
 
 def attach_length_info(requests, length_res) -> None:
@@ -1409,6 +1525,9 @@ def build_length_info(
     generation: str,
     *,
     token_ids: Sequence | None = None,
+    input_tokens: int | None = None,
+    output_tokens: int | None = None,
+    finish_reason: str | None = None,
     think_start_token: str | None = None,
     think_end_token: str | None = None,
     tokenizer: Any = None,
@@ -1417,10 +1536,12 @@ def build_length_info(
 ) -> dict:
     """Per-response length+format dict for the **string-close** generation paths.
 
-    Format-first: the thinking span is measured only for well-formed responses
-    (``thinking_format_correct == 1``). Shared by ``vllm``/``sglang`` and the ``hf``
-    string-close path; the ``hf`` int-token path builds the same dict inline because its
-    close boundary is a token id, not a string — keep the two in sync.
+    All length units (``words``, ``chars``, ``tokens``) share the same unconditional
+    semantics: ``thinking_length_*`` covers closed thoughts (even if malformed),
+    truncated mid-thought responses (full response length), and non-thinking responses
+    (``0``). Shared by ``vllm``/``sglang``/``api`` and the ``hf`` string-close path;
+    the ``hf`` int-token path builds the same dict inline because its close boundary is
+    a token id, not a string — keep the two in sync.
     """
     fmt = (
         compute_thinking_format_info(
@@ -1435,12 +1556,27 @@ def build_length_info(
     info = compute_generation_length_info(
         generation,
         token_ids=token_ids,
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
         think_end_token=think_end_token,
         tokenizer=tokenizer,
-        measure_thinking=bool(fmt.get("thinking_format_correct", 0)),
+        measure_thinking=False,
         # a thinking run only: otherwise no thinking_* keys at all
         include_thinking_text=track_thinking_metrics,
     )
+    if track_thinking_metrics:
+        info.update(
+            compute_thinking_length_info(
+                generation,
+                think_start_token=think_start_token,
+                think_end_token=think_end_token,
+                open_prefilled=open_prefilled,
+                track_thinking_metrics=track_thinking_metrics,
+                tokenizer=tokenizer,
+                output_tokens=info.get("response_length_tokens"),
+                finish_reason=finish_reason,
+            )
+        )
     info.update(fmt)
     return info
 

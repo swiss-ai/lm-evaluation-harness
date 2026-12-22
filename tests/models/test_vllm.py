@@ -67,6 +67,99 @@ class TestVLLMValidation:
         else:
             assert rendered["enable_thinking"] is expected
 
+    def test_generate_until_unconditional_token_counts(self):
+        from types import SimpleNamespace
+
+        from lm_eval.api.model import CacheHook
+        from lm_eval.models.vllm_causallms import VLLM
+
+        class _Tok:
+            eos_token = "<eos>"  # noqa: S105
+            eos_token_id = 0
+
+            def encode(self, text, add_special_tokens=False):
+                return text.split()
+
+            def decode(self, token_id):
+                return "<eos>"
+
+        lm = VLLM.__new__(VLLM)
+        lm._rank = 0
+        lm._world_size = 1
+        lm.batch_size = 4
+        lm.tokenizer = _Tok()
+        lm._max_length = 1024
+        lm._max_gen_toks = 64
+        lm.truncation_side = "left"
+        lm.add_bos_token = False
+        lm.think_start_token = "<think>"  # noqa: S105
+        lm.think_end_token = "</think>"  # noqa: S105
+        lm.think_open_prefilled = False
+        lm.track_thinking_metrics = True
+        lm.cache_hook = CacheHook(None)
+        lm.tok_encode = lambda xs, **kw: (
+            xs.split() if isinstance(xs, str) else [x.split() for x in xs]
+        )
+
+        def _out(text, n_out, n_in, finish_reason):
+            return SimpleNamespace(
+                prompt_token_ids=[1] * n_in,
+                outputs=[
+                    SimpleNamespace(
+                        text=text,
+                        token_ids=[2] * n_out,
+                        finish_reason=finish_reason,
+                    )
+                ],
+            )
+
+        lm._model_generate = MagicMock(
+            return_value=[
+                _out("<think>a b</think> ans", 6, 10, "stop"),
+                _out("<think>cut off mid thought", 64, 12, "length"),
+                _out("no open </think> ans", 5, 8, "stop"),
+                _out("direct answer", 2, 9, "stop"),
+            ]
+        )
+
+        reqs = [
+            Instance(
+                request_type="generate_until",
+                doc={},
+                arguments=(f"p{i}", {"until": []}),
+                idx=i,
+                metadata=("t", i, 1),
+            )
+            for i in range(4)
+        ]
+        VLLM.generate_until(lm, reqs, disable_tqdm=True)
+
+        n = reqs[0].length_info[0]
+        assert (
+            n["input_tokens"],
+            n["response_length_tokens"],
+            n["total_tokens"],
+            n["thinking_length_tokens"],
+        ) == (10, 6, 16, 2)
+
+        t = reqs[1].length_info[0]
+        assert (
+            t["input_tokens"],
+            t["response_length_tokens"],
+            t["total_tokens"],
+            t["thinking_length_tokens"],
+        ) == (12, 64, 76, 64)
+        assert t["thinking_length_chars"] == t["response_length_chars"]
+
+        m = reqs[2].length_info[0]
+        assert m["thinking_length_tokens"] == 3
+        assert m["thinking_length_chars"] == len("no open </think>")
+
+        nt = reqs[3].length_info[0]
+        assert nt["thinking_length_tokens"] == 0
+        assert nt["thinking_length_chars"] == 0
+        assert nt["total_tokens"] == 11
+
 
 @pytest.mark.skip(reason="requires CUDA")
 class Test_VLLM:

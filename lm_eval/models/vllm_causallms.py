@@ -744,16 +744,30 @@ class VLLM(TemplateLM):
             )
 
             # cache generations
-            for output, _context, _gen_kwargs in zip(
-                cont, context, _cache_gen_kwargs, strict=True
+            for output, _context, _gen_kwargs, ctx_toks in zip(
+                cont,
+                context,
+                _cache_gen_kwargs,
+                context_encoding_truncated,
+                strict=True,
             ):
                 generated_text: str = output.outputs[0].text
-                # Per-response length + current-turn thinking-format (format-first, so
-                # the thinking span is measured only for well-formed responses).
+                out_token_ids = getattr(output.outputs[0], "token_ids", None)
+                prompt_token_ids = getattr(output, "prompt_token_ids", None)
+                in_toks = (
+                    len(prompt_token_ids)
+                    if prompt_token_ids is not None
+                    else len(ctx_toks)
+                )
+                finish_reason = getattr(output.outputs[0], "finish_reason", None)
+                # Per-response length + current-turn thinking-format (all length units
+                # share the same unconditional semantics).
                 length_res.append(
                     build_length_info(
                         generated_text,
-                        token_ids=getattr(output.outputs[0], "token_ids", None),
+                        token_ids=out_token_ids,
+                        input_tokens=in_toks,
+                        finish_reason=finish_reason,
                         think_start_token=self.think_start_token,
                         think_end_token=self.think_end_token,
                         tokenizer=self.tokenizer,

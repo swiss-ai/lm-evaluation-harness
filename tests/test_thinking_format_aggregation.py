@@ -114,7 +114,7 @@ def test_length_metrics_promoted_only_with_include_length():
 
 
 def test_multi_unit_promoted_independently():
-    # Each unit (chars, tokens) for both response and thinking length is promoted as
+    # Each unit (chars, words) for both response and thinking length is promoted as
     # its own independent key.
     acc = _result_acc(
         [
@@ -123,8 +123,8 @@ def test_multi_unit_promoted_independently():
                     {
                         "response_length_chars": 100,
                         "thinking_length_chars": 90,
-                        "response_length_tokens": 30,
-                        "thinking_length_tokens": 25,
+                        "response_length_words": 30,
+                        "thinking_length_words": 25,
                     }
                 ]
             )
@@ -133,8 +133,8 @@ def test_multi_unit_promoted_independently():
     promote_generation_info_metrics(acc, include_length=True)
     assert acc["raw_metrics"][("response_length_chars", "none")] == [100.0]
     assert acc["raw_metrics"][("thinking_length_chars", "none")] == [90.0]
-    assert acc["raw_metrics"][("response_length_tokens", "none")] == [30.0]
-    assert acc["raw_metrics"][("thinking_length_tokens", "none")] == [25.0]
+    assert acc["raw_metrics"][("response_length_words", "none")] == [30.0]
+    assert acc["raw_metrics"][("thinking_length_words", "none")] == [25.0]
 
 
 def test_bool_excluded_on_length_path():
@@ -195,27 +195,39 @@ def test_multi_turn_instances_grouped_per_doc():
     ]
 
 
-def test_multi_turn_length_only_well_formed_turns_count():
-    # multi_turn_generate: each turn is a SEPARATE Instance sharing doc_id. Turn 1 is
-    # well-formed (carries thinking_length); turn 2 is not (response only). The per-doc
-    # response length averages BOTH turns; thinking length counts ONLY the well-formed
-    # turn (denominator = correct turns, no zero-fill from the malformed one).
+def test_multi_turn_lengths_sum_per_episode_while_flags_average():
+    # multi_turn_generate: each turn is a SEPARATE Instance sharing doc_id. Length
+    # and token counts sum across turns within the conversation episode, while 0/1
+    # format flags average per turn.
     acc = _result_acc(
         [
             _inst(
-                [{"response_length_chars": 100, "thinking_length_chars": 80}], doc_id=0
-            ),  # turn 1, well-formed
-            _inst([{"response_length_chars": 40}], doc_id=0),  # turn 2, not well-formed
+                [
+                    {
+                        "thinking_format_correct": 1,
+                        "response_length_chars": 100,
+                        "thinking_length_chars": 80,
+                    }
+                ],
+                doc_id=0,
+            ),
+            _inst(
+                [
+                    {
+                        "thinking_format_correct": 0,
+                        "response_length_chars": 40,
+                        "thinking_length_chars": 0,
+                    }
+                ],
+                doc_id=0,
+            ),
         ],
         output_type="multi_turn_generate",
     )
     promote_generation_info_metrics(acc, include_length=True)
-    assert acc["raw_metrics"][("response_length_chars", "none")] == [
-        70.0
-    ]  # mean(100,40)
-    assert acc["raw_metrics"][("thinking_length_chars", "none")] == [
-        80.0
-    ]  # turn 1 only
+    assert acc["raw_metrics"][("thinking_format_correct", "none")] == [0.5]
+    assert acc["raw_metrics"][("response_length_chars", "none")] == [140.0]
+    assert acc["raw_metrics"][("thinking_length_chars", "none")] == [80.0]
 
 
 def test_no_length_info_yields_no_metrics():
@@ -282,9 +294,8 @@ def test_no_correct_response_omits_thinking_length():
 
 
 def test_orphan_thinking_unit_promoted_independently():
-    # Each length key is now independent: a thinking_length_<unit> with no matching
-    # response_length_<unit> (e.g. vLLM token_ids=None -> no response_length_tokens but
-    # a tokenizer-derived thinking_length_tokens) is promoted on its own.
+    # Each length key is independent: a thinking_length_<unit> with no matching
+    # response_length_<unit> is promoted on its own.
     acc = _result_acc(
         [
             _inst(
@@ -292,7 +303,7 @@ def test_orphan_thinking_unit_promoted_independently():
                     {
                         "response_length_chars": 100,
                         "thinking_length_chars": 90,
-                        "thinking_length_tokens": 50,  # no response_length_tokens
+                        "thinking_length_words": 50,  # no response_length_words
                     }
                 ]
             )
@@ -300,8 +311,8 @@ def test_orphan_thinking_unit_promoted_independently():
     )
     promote_generation_info_metrics(acc, include_length=True)
     assert acc["raw_metrics"][("thinking_length_chars", "none")] == [90.0]
-    assert acc["raw_metrics"][("thinking_length_tokens", "none")] == [50.0]
-    assert ("response_length_tokens", "none") not in acc["raw_metrics"]
+    assert acc["raw_metrics"][("thinking_length_words", "none")] == [50.0]
+    assert ("response_length_words", "none") not in acc["raw_metrics"]
 
 
 def test_sample_len_is_max_over_sparse_metrics():
@@ -396,17 +407,19 @@ def test_promoted_metrics_aggregate_as_means_without_warning(caplog):
     raw_metrics = {
         ("generation_custom", "none"): [0, 1],
         ("thinking_format_correct", "none"): [1, 1],
-        ("avg_thinking_tokens", "none"): [100.0, 200.0],
-        ("avg_output_tokens", "none"): [150.0, 250.0],
-        ("avg_total_tokens", "none"): [300.0, 400.0],
+        ("input_tokens", "none"): [50.0, 150.0],
+        ("thinking_length_tokens", "none"): [100.0, 200.0],
+        ("response_length_tokens", "none"): [150.0, 250.0],
+        ("total_tokens", "none"): [300.0, 400.0],
         ("other_metric", "none"): [2, 4],
     }
     with caplog.at_level("WARNING"):
         metrics, _ = _compute_task_aggregations(task, raw_metrics, bootstrap_iters=0)
     assert metrics["generation_custom,none"] == 0.5
-    assert metrics["avg_thinking_tokens,none"] == 150.0
-    assert metrics["avg_output_tokens,none"] == 200.0
-    assert metrics["avg_total_tokens,none"] == 350.0
+    assert metrics["input_tokens,none"] == 100.0
+    assert metrics["thinking_length_tokens,none"] == 150.0
+    assert metrics["response_length_tokens,none"] == 200.0
+    assert metrics["total_tokens,none"] == 350.0
     assert metrics["other_metric,none"] == 3
     warned = [
         r.getMessage() for r in caplog.records if "No aggregation" in r.getMessage()
@@ -415,60 +428,96 @@ def test_promoted_metrics_aggregate_as_means_without_warning(caplog):
 
 
 def test_token_usage_always_promoted_single_turn():
-    acc = _result_acc(
-        [
-            _inst(
-                [
-                    {"thinking_tokens": 80, "output_tokens": 100, "total_tokens": 200},
-                    {"thinking_tokens": 120, "output_tokens": 140, "total_tokens": 240},
-                ],
-                repeats=2,
-            ),
-            _inst(
-                [
-                    {"output_tokens": 50, "total_tokens": 150},  # no thinking_tokens
-                ],
-                repeats=1,
-            ),
-        ]
-    )
-    promote_generation_info_metrics(acc, include_length=False)
-    assert acc["raw_metrics"][("avg_thinking_tokens", "none")] == [100.0]
-    assert acc["raw_metrics"][("avg_output_tokens", "none")] == [120.0, 50.0]
-    assert acc["raw_metrics"][("avg_total_tokens", "none")] == [220.0, 150.0]
+    docs = [
+        _inst(
+            [
+                {
+                    "input_tokens": 100,
+                    "thinking_length_tokens": 80,
+                    "response_length_tokens": 100,
+                    "total_tokens": 200,
+                    "response_length_chars": 400,
+                },
+                {
+                    "input_tokens": 120,
+                    "thinking_length_tokens": 120,
+                    "response_length_tokens": 140,
+                    "total_tokens": 260,
+                    "response_length_chars": 500,
+                },
+            ],
+            repeats=2,
+        ),
+        _inst(
+            [
+                {
+                    "input_tokens": 100,
+                    "response_length_tokens": 50,
+                    "total_tokens": 150,
+                    "response_length_chars": 200,
+                },  # no thinking_length_tokens
+            ],
+            repeats=1,
+        ),
+    ]
+    # Always promoted even when include_length=False; word/char stay opt-in.
+    off = _result_acc(docs)
+    promote_generation_info_metrics(off, include_length=False)
+    assert off["raw_metrics"][("input_tokens", "none")] == [110.0, 100.0]
+    assert off["raw_metrics"][("thinking_length_tokens", "none")] == [100.0]
+    assert off["raw_metrics"][("response_length_tokens", "none")] == [120.0, 50.0]
+    assert off["raw_metrics"][("total_tokens", "none")] == [230.0, 150.0]
+    assert ("response_length_chars", "none") not in off["raw_metrics"]
+
+    # include_length=True promotes word/char without double-appending *_tokens keys.
+    on = _result_acc(docs)
+    promote_generation_info_metrics(on, include_length=True)
+    assert on["raw_metrics"][("input_tokens", "none")] == [110.0, 100.0]
+    assert on["raw_metrics"][("thinking_length_tokens", "none")] == [100.0]
+    assert on["raw_metrics"][("response_length_tokens", "none")] == [120.0, 50.0]
+    assert on["raw_metrics"][("total_tokens", "none")] == [230.0, 150.0]
+    assert on["raw_metrics"][("response_length_chars", "none")] == [450.0, 200.0]
 
 
 def test_token_usage_sums_turns_per_episode_on_multiturn():
     acc = _result_acc(
         [
-            # Doc 0, episode 0: 2 turns -> sum thinking=150, output=200, total=500
-            # Doc 0, episode 1: 2 turns -> sum thinking=50, output=100, total=300
-            # Per-doc mean across episodes: thinking=100, output=150, total=400
+            # Doc 0, episode 0: 2 turns -> sum input=300, thinking=150, response=200, total=500, chars=800
+            # Doc 0, episode 1: 2 turns -> sum input=200, thinking=50, response=100, total=300, chars=400
+            # Per-doc mean across episodes: input=250, thinking=100, response=150, total=400, chars=600
             _inst(
                 [
                     {
                         "_episode": 0,
-                        "thinking_tokens": 100,
-                        "output_tokens": 120,
+                        "input_tokens": 100,
+                        "thinking_length_tokens": 100,
+                        "response_length_tokens": 120,
                         "total_tokens": 220,
+                        "response_length_chars": 500,
                     },
                     {
                         "_episode": 0,
-                        "thinking_tokens": 50,
-                        "output_tokens": 80,
+                        "input_tokens": 200,
+                        "thinking_length_tokens": 50,
+                        "response_length_tokens": 80,
                         "total_tokens": 280,
+                        "response_length_chars": 300,
                     },
                     {
                         "_episode": 1,
-                        "thinking_tokens": 20,
-                        "output_tokens": 40,
+                        "input_tokens": 80,
+                        "thinking_length_tokens": 20,
+                        "response_length_tokens": 40,
                         "total_tokens": 120,
+                        "response_length_chars": 150,
                     },
                     {
                         "_episode": 1,
-                        "thinking_tokens": 30,
-                        "output_tokens": 60,
+                        "input_tokens": 120,
+                        "thinking_length_tokens": 30,
+                        "response_length_tokens": 60,
                         "total_tokens": 180,
+                        "response_length_chars": 250,
                     },
                 ],
                 doc_id=0,
@@ -476,7 +525,9 @@ def test_token_usage_sums_turns_per_episode_on_multiturn():
         ],
         output_type="multi_turn_generate",
     )
-    promote_generation_info_metrics(acc, include_length=False)
-    assert acc["raw_metrics"][("avg_thinking_tokens", "none")] == [100.0]
-    assert acc["raw_metrics"][("avg_output_tokens", "none")] == [150.0]
-    assert acc["raw_metrics"][("avg_total_tokens", "none")] == [400.0]
+    promote_generation_info_metrics(acc, include_length=True)
+    assert acc["raw_metrics"][("input_tokens", "none")] == [250.0]
+    assert acc["raw_metrics"][("thinking_length_tokens", "none")] == [100.0]
+    assert acc["raw_metrics"][("response_length_tokens", "none")] == [150.0]
+    assert acc["raw_metrics"][("total_tokens", "none")] == [400.0]
+    assert acc["raw_metrics"][("response_length_chars", "none")] == [600.0]

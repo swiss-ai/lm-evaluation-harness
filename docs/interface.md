@@ -223,10 +223,12 @@ malformed/non-thinking handling, and multi-turn behavior.
   stripped**.
 - **Thinking length & correctness** (`thinking_length_*`, `thinking_format_*`) are
   tracked iff a close token is known — or whatever `track_thinking_metrics` forces.
-  `thinking_format_*` reaches results/W&B on its own; `thinking_length_*` needs
-  `--log_length_metrics`.
-- **Response length** (`response_length_*`) is recorded for **every** `generate_until`
-  response, thinking or not, and reaches results/W&B with `--log_length_metrics`.
+  `thinking_format_*` and `thinking_length_tokens` reach results/W&B on their own;
+  `thinking_length_{words,chars}` need `--log_length_metrics`.
+- **Response length & token counts** (`input_tokens`, `response_length_*`, `total_tokens`)
+  are recorded for **every** `generate_until` response, thinking or not. Token counts
+  (`input_tokens`, `response_length_tokens`, `total_tokens`) reach results/W&B on their
+  own; `response_length_{words,chars}` need `--log_length_metrics`.
 
 Per-response values are always written to `length_info` in the sample jsonl under
 `--log_samples`, independently of the aggregation flags.
@@ -235,7 +237,7 @@ Added by this feature:
 
 | Option | Kind | Description |
 |--------|------|-------------|
-| `--log_length_metrics` | CLI | Aggregate `response_length_*` / `thinking_length_*` into per-task metrics (results.json, table, W&B). Off by default; `thinking_format_*` is aggregated regardless. |
+| `--log_length_metrics` | CLI | Aggregate `response_length_{words,chars}` / `thinking_length_{words,chars}` into per-task metrics (results.json, table, W&B). Off by default; `thinking_format_*` and token counts (`input_tokens`, `response_length_tokens`, `thinking_length_tokens`, `total_tokens`) are aggregated regardless. |
 | `think_start_token` | `--model_args` | Force the reasoning **open** token (str); otherwise auto-detected from the chat template only when `autodetect_think_tokens=true`. Used for `thinking_format_has_open`; without it the format metric degrades to close-only. |
 | `autodetect_think_tokens` | `--model_args` | `true`/`false` (**default `false`**) — opt in to auto-detecting the reasoning open/close from the chat template. Left off, the template is never scanned: with no explicit `think_end_token` there is then **no strip and no thinking metrics**, and the fail-loud guard cannot fire. |
 | `track_thinking_metrics` | `--model_args` | `true`/`false` — force the `thinking_format_*` / `thinking_length_*` metrics on or off. Default (unset) derives them: on iff a close token is known. Requires a close token even when forced on (a missing **open** is fine — the metric degrades to close-only). `response_length_*` is unaffected. |

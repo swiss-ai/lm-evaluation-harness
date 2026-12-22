@@ -107,7 +107,7 @@ def test_multi_turn_generate_batches_episode_waves():
     )
 
     assert results["results"]["toy_multiturn"]["acc,none"] == 1.0
-    assert results["results"]["toy_multiturn"]["response_length_chars,none"] == 5.5
+    assert results["results"]["toy_multiturn"]["response_length_chars,none"] == 11.0
     assert results["results"]["toy_multiturn"]["thinking_format_correct,none"] == 0.5
     assert len(results["samples"]["toy_multiturn"][0]["length_info"][0]) == 2
 
@@ -159,8 +159,9 @@ def test_multi_turn_token_usage_sums_turns_per_episode_and_averages_repeats():
                     toks = (2, 4, 10) if req.idx == 0 else (6, 8, 20)
                 req.length_info.append(
                     {
-                        "thinking_tokens": toks[0],
-                        "output_tokens": toks[1],
+                        "input_tokens": toks[2] - toks[1],
+                        "thinking_length_tokens": toks[0],
+                        "response_length_tokens": toks[1],
                         "total_tokens": toks[2],
                     }
                 )
@@ -185,9 +186,10 @@ def test_multi_turn_token_usage_sums_turns_per_episode_and_averages_repeats():
         bootstrap_iters=0,
     )
     metrics = results["results"]["toy_multiturn_tokens"]
-    assert metrics["avg_thinking_tokens,none"] == 24.0
-    assert metrics["avg_output_tokens,none"] == 36.0
-    assert metrics["avg_total_tokens,none"] == 85.0
+    assert metrics["input_tokens,none"] == 49.0
+    assert metrics["thinking_length_tokens,none"] == 24.0
+    assert metrics["response_length_tokens,none"] == 36.0
+    assert metrics["total_tokens,none"] == 85.0
 
 
 def test_simple_evaluate_applies_overrides_to_flat_multiturn_task_mapping():

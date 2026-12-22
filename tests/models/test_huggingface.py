@@ -211,7 +211,9 @@ class Test_HFLM:
             reqs = _reqs(["\n\n"])
             self.LM.generate_until(reqs)
             for r in reqs:
-                assert r.length_info[0]["response_length_tokens"] == 3, r.length_info
+                info = r.length_info[0]
+                assert info["response_length_tokens"] == 3, info
+                assert info["total_tokens"] == info["input_tokens"] + 3, info
 
             # (B) string-stop overflow: the row keeps emitting REAL tokens past its own
             # stop (whole-batch stopping), so measurement must bound at STOP -> exactly
@@ -256,7 +258,43 @@ class Test_HFLM:
             assert info["thinking_format_correct"] == 1, info
             assert info["thinking_length_tokens"] == 4, info  # [O,R1,R2,C]
             assert info["response_length_tokens"] == 5, info  # eos overflow excluded
+            assert info["total_tokens"] == info["input_tokens"] + 5, info
             assert info["thinking_length_tokens"] <= info["response_length_tokens"]
+
+            # (D2) int-token close path: truncated mid-thought (hits max_gen_toks),
+            # malformed-but-closed, and non-thinking (0) all record thinking_length_*.
+            _patch([O, R1, R2, A1])  # 4 tokens == max_gen_toks -> truncated
+            trunc_req = Instance(
+                request_type="generate_until",
+                doc={},
+                arguments=("p", {"until": ["\n\n"], "max_gen_toks": 4}),
+                idx=0,
+                metadata=("t", 0, 1),
+            )
+            self.LM.generate_until([trunc_req])
+            t_info = trunc_req.length_info[0]
+            assert t_info["thinking_format_correct"] == 0, t_info
+            assert t_info["thinking_length_chars"] == t_info["response_length_chars"]
+            assert t_info["thinking_length_words"] == t_info["response_length_words"]
+            assert t_info["thinking_length_tokens"] == 4, t_info
+            assert t_info["response_length_tokens"] == 4, t_info
+
+            _patch([R1, R2, C, A1] + [eos] * 3)  # missing open, but closed
+            reqs = _reqs(["\n\n"])
+            self.LM.generate_until(reqs)
+            m_info = reqs[0].length_info[0]
+            assert m_info["thinking_format_correct"] == 0, m_info
+            assert m_info["thinking_length_chars"] > 0, m_info
+            assert m_info["thinking_length_tokens"] == 3, m_info  # [R1, R2, C]
+
+            _patch([A1, R1] + [eos] * 3)  # no open, no close, stopped cleanly
+            reqs = _reqs(["\n\n"])
+            self.LM.generate_until(reqs)
+            nt_info = reqs[0].length_info[0]
+            assert nt_info["thinking_format_correct"] == 0, nt_info
+            assert nt_info["thinking_length_chars"] == 0, nt_info
+            assert nt_info["thinking_length_words"] == 0, nt_info
+            assert nt_info["thinking_length_tokens"] == 0, nt_info
 
             # (E) int path, string stop BEFORE the close, close only in overflow: the
             # bounded response opened but never closed, so has_close must be 0
