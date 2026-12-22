@@ -1,6 +1,5 @@
 import abc
 import asyncio
-import contextlib
 import copy
 import hashlib
 import itertools
@@ -41,6 +40,7 @@ from lm_eval.models.utils import (
     attach_length_info,
     build_length_info,
     chunks,
+    compute_thinking_length_tokens,
     configure_pad_token,
     detect_open_prefilled,
     postprocess_generated_text,
@@ -68,7 +68,8 @@ class Generation(str):
     the response didn't carry one. Behaves as a plain ``str`` everywhere else; read
     back in generate_until as the per-response ``generation_truncated`` flag.
     ``usage`` holds server-reported per-response token counts (``input_tokens``,
-    ``output_tokens``, ``total_tokens``, ``thinking_tokens``) when available.
+    ``response_length_tokens``, ``total_tokens``, ``thinking_length_tokens``) when
+    available.
     ``generation_info`` holds backend-specific per-response metadata that
     generate_until merges last into the response's ``length_info``.
     """
@@ -190,7 +191,7 @@ def parse_token_usage(outputs: Any) -> list[dict[str, int] | None]:
         if inp is not None:
             entry["input_tokens"] = inp
         if comp is not None:
-            entry["output_tokens"] = comp
+            entry["response_length_tokens"] = comp
         if tot is not None:
             entry["total_tokens"] = tot
         details = usage.get("completion_tokens_details")
@@ -211,7 +212,7 @@ def parse_token_usage(outputs: Any) -> list[dict[str, int] | None]:
             if isinstance(reasoning_text, str) and reasoning_text:
                 reasoning_toks = None
         if reasoning_toks is not None:
-            entry["thinking_tokens"] = reasoning_toks
+            entry["thinking_length_tokens"] = reasoning_toks
         usages.append(entry or None)
     return usages
 
@@ -231,17 +232,17 @@ def _merge_usage(
     if not second:
         return dict(first)
     merged: dict[str, int] = {}
-    for key in ("input_tokens", "output_tokens", "total_tokens"):
+    for key in ("input_tokens", "response_length_tokens", "total_tokens"):
         if key in first and key in second:
             merged[key] = first[key] + second[key]
     # Don't let phase 2's reasoning_tokens=0 mask a missing/dropped phase-1 thinking
     # count when phase 1 actually produced reasoning.
-    if "thinking_tokens" in first:
-        merged["thinking_tokens"] = first["thinking_tokens"] + second.get(
-            "thinking_tokens", 0
+    if "thinking_length_tokens" in first:
+        merged["thinking_length_tokens"] = first["thinking_length_tokens"] + second.get(
+            "thinking_length_tokens", 0
         )
-    elif not first_has_reasoning and "thinking_tokens" in second:
-        merged["thinking_tokens"] = second["thinking_tokens"]
+    elif not first_has_reasoning and "thinking_length_tokens" in second:
+        merged["thinking_length_tokens"] = second["thinking_length_tokens"]
     return merged or None
 
 
@@ -286,25 +287,28 @@ def token_usage_info(
     track_thinking_metrics: bool = False,
     tokenizer: Any = None,
 ) -> dict:
-    """Per-response token usage (``input_tokens``, ``output_tokens``, ``total_tokens``,
-    ``thinking_tokens``) plus ``response_length_tokens`` from server usage when
-    ``build_length_info`` had no token IDs. Falls back to tokenizing the thinking span
-    (or full truncated generation) when server ``reasoning_tokens`` is unavailable."""
+    """Per-response token usage (``input_tokens``, ``response_length_tokens``,
+    ``total_tokens``, ``thinking_length_tokens``) from server usage, falling back to
+    :func:`compute_thinking_length_tokens` when server ``reasoning_tokens`` is
+    unavailable."""
     info: dict[str, int] = {}
     usage = getattr(text, "usage", None)
     if isinstance(usage, dict):
-        for key in ("input_tokens", "output_tokens", "total_tokens", "thinking_tokens"):
+        for key in (
+            "input_tokens",
+            "response_length_tokens",
+            "total_tokens",
+            "thinking_length_tokens",
+        ):
             val = _nonneg_int(usage.get(key))
             if val is not None:
                 info[key] = val
-    if "output_tokens" in info and "response_length_tokens" not in length_info:
-        info["response_length_tokens"] = info["output_tokens"]
     raw = str(text)
     finish_reason = getattr(text, "finish_reason", None)
     has_open = open_prefilled or bool(think_start_token and think_start_token in raw)
     # Also guard against a bogus server reasoning_tokens=0 when reasoning appears
     # inline in content/text (e.g. /v1/completions or chat without a server parser).
-    if info.get("thinking_tokens") == 0 and think_end_token:
+    if info.get("thinking_length_tokens") == 0 and think_end_token:
         has_inline_thinking = False
         if think_end_token in raw:
             before_close = raw.rsplit(think_end_token, 1)[0]
@@ -318,35 +322,23 @@ def token_usage_info(
             inner = raw.replace(think_start_token, "") if think_start_token else raw
             has_inline_thinking = bool(inner.strip())
         if has_inline_thinking:
-            info.pop("thinking_tokens")
-    if "thinking_tokens" not in info:
+            info.pop("thinking_length_tokens")
+    if "thinking_length_tokens" not in info:
         if _nonneg_int(length_info.get("thinking_length_tokens")) is not None:
-            info["thinking_tokens"] = length_info["thinking_length_tokens"]
-        elif think_end_token and tokenizer is not None:
-            # Gate all fallback branches on tokenizer availability so we never emit
-            # thinking_tokens only for truncated/non-thinking outliers while omitting
-            # normal closed-thinking responses.
-            if think_end_token in raw:
-                thinking_text = raw.rsplit(think_end_token, 1)[0] + think_end_token
-                with contextlib.suppress(Exception):
-                    info["thinking_tokens"] = len(
-                        tokenizer.encode(thinking_text, add_special_tokens=False)
-                    )
-            elif finish_reason == "length" and has_open:
-                if "output_tokens" in info:
-                    info["thinking_tokens"] = info["output_tokens"]
-                else:
-                    with contextlib.suppress(Exception):
-                        info["thinking_tokens"] = len(
-                            tokenizer.encode(raw, add_special_tokens=False)
-                        )
-            elif (
-                track_thinking_metrics
-                and finish_reason is not None
-                and finish_reason != "length"
-                and not has_open
-            ):
-                info["thinking_tokens"] = 0
+            info["thinking_length_tokens"] = length_info["thinking_length_tokens"]
+        else:
+            think_toks = compute_thinking_length_tokens(
+                raw,
+                think_start_token=think_start_token,
+                think_end_token=think_end_token,
+                open_prefilled=open_prefilled,
+                track_thinking_metrics=track_thinking_metrics,
+                tokenizer=tokenizer,
+                output_tokens=info.get("response_length_tokens"),
+                finish_reason=finish_reason,
+            )
+            if think_toks is not None:
+                info["thinking_length_tokens"] = think_toks
     return info
 
 
@@ -2021,8 +2013,18 @@ class TemplateAPI(TemplateLM):
         )
         length_infos = []
         for text in res:
+            usage = getattr(text, "usage", None)
             base = build_length_info(
                 text,
+                input_tokens=(
+                    usage.get("input_tokens") if isinstance(usage, dict) else None
+                ),
+                output_tokens=(
+                    usage.get("response_length_tokens")
+                    if isinstance(usage, dict)
+                    else None
+                ),
+                finish_reason=getattr(text, "finish_reason", None),
                 think_start_token=self.think_start_token,
                 think_end_token=self.think_end_token,
                 tokenizer=hf_tokenizer,

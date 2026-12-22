@@ -861,16 +861,12 @@ class Apertus2Completions(LocalChatCompletion):
         info["response_length_chars"] = sum(map(len, generated))
         if request.has_usage:
             info["input_tokens"] = request.input_tokens
-            info["output_tokens"] = request.output_tokens
-            info["total_tokens"] = request.total_tokens
             info["response_length_tokens"] = request.output_tokens
+            info["total_tokens"] = request.total_tokens
         if think_tokens is not None:
-            info["thinking_tokens"] = think_tokens
-        if info["thinking_format_correct"]:
+            info["thinking_length_tokens"] = think_tokens
             info["thinking_length_words"] = sum(len(text.split()) for text in thinks)
             info["thinking_length_chars"] = sum(map(len, thinks))
-            if think_tokens is not None:
-                info["thinking_length_tokens"] = think_tokens
         info["apertus2_prefill_mode"] = (
             self.prefill if request.prefix is not None else "none"
         )

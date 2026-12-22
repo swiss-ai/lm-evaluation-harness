@@ -344,24 +344,39 @@ class SGLangLM(TemplateLM):
             )
 
             # cache generations
-            for output, ctx in zip(cont, context):
+            for output, ctx, ctx_toks in zip(cont, context, context_encoding_truncated):
                 generated_text = output.get("text", "")
-                # Per-response length + current-turn thinking-format (format-first, so
-                # the thinking span is measured only for well-formed responses).
+                meta = output.get("meta_info") or {}
+                _ct = meta.get("completion_tokens")
+                out_toks = (
+                    _ct
+                    if isinstance(_ct, int) and not isinstance(_ct, bool) and _ct >= 0
+                    else None
+                )
+                _pt = meta.get("prompt_tokens")
+                in_toks = (
+                    _pt
+                    if isinstance(_pt, int) and not isinstance(_pt, bool) and _pt >= 0
+                    else len(ctx_toks)
+                )
+                _fr = meta.get("finish_reason")
+                if isinstance(_fr, dict):
+                    _fr = _fr.get("type")
+                finish_reason = _fr if isinstance(_fr, str) else None
+                # Per-response length + current-turn thinking-format (all length units
+                # share the same unconditional semantics).
                 len_info = build_length_info(
                     generated_text,
                     token_ids=None,
+                    input_tokens=in_toks,
+                    output_tokens=out_toks,
+                    finish_reason=finish_reason,
                     think_start_token=self.think_start_token,
                     think_end_token=self.think_end_token,
                     tokenizer=self.tokenizer,
                     open_prefilled=self.think_open_prefilled,
                     track_thinking_metrics=self.track_thinking_metrics,
                 )
-                # sglang returns no token_ids -> take the exact response token count
-                # from meta_info when present.
-                _ct = (output.get("meta_info") or {}).get("completion_tokens")
-                if isinstance(_ct, int):
-                    len_info["response_length_tokens"] = _ct
                 length_res.append(len_info)
                 generated_text = postprocess_generated_text(
                     generated_text, until, self.think_end_token

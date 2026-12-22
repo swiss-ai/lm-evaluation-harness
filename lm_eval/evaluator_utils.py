@@ -41,24 +41,25 @@ THINKING_LENGTH_PREFIX = "thinking_length_"
 # generation_*: per-response backend values, e.g. generation_truncated (the server
 # stopped at the token budget, finish_reason "length").
 GENERATION_PREFIX = "generation_"
-# Promoted from Instance.length_info: always, or with include_length.
+# Rate/flag keys (always promoted, averaged per turn on multi-turn).
 ALWAYS_PROMOTED_PREFIXES = (THINKING_FORMAT_PREFIX, GENERATION_PREFIX)
+# Additive length/count keys (summed across turns per conversation episode on multi-turn,
+# then averaged across episodes/docs). Token counts are always promoted; word/char lengths
+# require include_length (--log_length_metrics).
 LENGTH_PREFIXES = (RESPONSE_LENGTH_PREFIX, THINKING_LENGTH_PREFIX)
-# Per-response token usage keys in Instance.length_info -> per-task average metric names.
-# Always promoted when present. Single-turn tasks average across repeats per document;
-# multi_turn_generate tasks sum across turns within each conversation episode first.
-TOKEN_USAGE_METRICS = {
-    "thinking_tokens": "avg_thinking_tokens",
-    "output_tokens": "avg_output_tokens",
-    "total_tokens": "avg_total_tokens",
-}
-TOKEN_USAGE_METRIC_NAMES = frozenset(TOKEN_USAGE_METRICS.values())
+TOKEN_USAGE_KEYS = (
+    "input_tokens",
+    "thinking_length_tokens",
+    "response_length_tokens",
+    "total_tokens",
+)
+TOKEN_USAGE_KEY_SET = frozenset(TOKEN_USAGE_KEYS)
 
 
 def _is_promoted_metric_name(metric: str) -> bool:
     return (
         metric.startswith(ALWAYS_PROMOTED_PREFIXES + LENGTH_PREFIXES)
-        or metric in TOKEN_USAGE_METRIC_NAMES
+        or metric in TOKEN_USAGE_KEY_SET
     )
 
 
@@ -68,18 +69,22 @@ def promote_generation_info_metrics(
     """Promote backend generation metadata into upstream's raw metric accumulator.
 
     Backends attach one metadata dictionary per generated response to
-    ``Instance.length_info``. Values are first averaged per document and then flow
-    through the normal aggregation, group, logger, and distributed-result paths.
-    Thinking-format flags, ``generation_*`` keys (e.g. ``generation_truncated``), and
-    token usage counts (``thinking_tokens``/``output_tokens``/``total_tokens`` ->
-    ``avg_*_tokens``) are always promoted when present; response/thinking lengths are
-    opt-in.
+    ``Instance.length_info``. Values flow through the normal aggregation, group,
+    logger, and distributed-result paths.
+
+    - **Rate/flag keys** (``thinking_format_*``, ``generation_*``): always promoted,
+      averaged across responses/turns per document.
+    - **Additive length & token keys**: token counts (``input_tokens``,
+      ``thinking_length_tokens``, ``response_length_tokens``, ``total_tokens``) are
+      always promoted; word/char lengths (``response_length_{words,chars}``,
+      ``thinking_length_{words,chars}``) are opt-in via ``include_length``
+      (``--log_length_metrics``). Single-turn tasks average across repeats per
+      document; ``multi_turn_generate`` tasks sum across turns within each
+      conversation episode first (then average across episodes when ``repeats > 1``).
 
     Standard requests may contain extra responses from distributed padding, so their
     metadata is capped at ``Instance.repeats``. Multi-turn placeholders deliberately
-    contain one entry per generated turn and must not be capped that way; for token
-    usage, turns within an episode are summed so each document contributes one
-    conversation total (averaged across repeats when ``repeats > 1``).
+    contain one entry per generated turn and must not be capped that way.
     """
     task = result_acc["task"]
     is_multiturn = getattr(task, "OUTPUT_TYPE", None) == "multi_turn_generate"
@@ -87,8 +92,8 @@ def promote_generation_info_metrics(
     def _numeric(value: Any) -> bool:
         return isinstance(value, (int, float)) and not isinstance(value, bool)
 
-    def _is_promoted(key: str) -> bool:
-        if key.startswith(ALWAYS_PROMOTED_PREFIXES):
+    def _is_additive(key: str) -> bool:
+        if key in TOKEN_USAGE_KEY_SET:
             return True
         return include_length and key.startswith(LENGTH_PREFIXES)
 
@@ -105,37 +110,45 @@ def promote_generation_info_metrics(
         instances_by_doc.setdefault(instance.doc_id, []).append(instance)
 
     for instances in instances_by_doc.values():
-        values_by_key: dict[str, list[float]] = {}
-        token_by_episode: dict[int, dict[str, list[float]]] = {}
+        rate_values_by_key: dict[str, list[float]] = {}
+        additive_by_episode: dict[int, dict[str, list[float]]] = {}
+        seen_additive_keys: list[str] = []
+        seen_additive_set: set[str] = set()
         for instance in instances:
             for info in _response_infos(instance):
                 for key, value in info.items():
                     if not _numeric(value):
                         continue
-                    if _is_promoted(key):
-                        values_by_key.setdefault(key, []).append(float(value))
-                    if key in TOKEN_USAGE_METRICS:
+                    if key.startswith(ALWAYS_PROMOTED_PREFIXES):
+                        rate_values_by_key.setdefault(key, []).append(float(value))
+                    elif _is_additive(key):
                         ep = info.get("_episode", 0) if is_multiturn else 0
-                        token_by_episode.setdefault(ep, {}).setdefault(key, []).append(
-                            float(value)
-                        )
-        for key, values in values_by_key.items():
+                        additive_by_episode.setdefault(ep, {}).setdefault(
+                            key, []
+                        ).append(float(value))
+                        if key not in seen_additive_set:
+                            seen_additive_set.add(key)
+                            seen_additive_keys.append(key)
+        for key, values in rate_values_by_key.items():
             result_acc["raw_metrics"].setdefault((key, "none"), []).append(mean(values))
-        for src_key, dst_key in TOKEN_USAGE_METRICS.items():
+        ordered_additive = [k for k in TOKEN_USAGE_KEYS if k in seen_additive_set] + [
+            k for k in seen_additive_keys if k not in TOKEN_USAGE_KEY_SET
+        ]
+        for key in ordered_additive:
             if is_multiturn:
                 ep_totals = [
-                    sum(ep_vals[src_key])
-                    for ep_vals in token_by_episode.values()
-                    if src_key in ep_vals
+                    sum(ep_vals[key])
+                    for ep_vals in additive_by_episode.values()
+                    if key in ep_vals
                 ]
                 if ep_totals:
-                    result_acc["raw_metrics"].setdefault((dst_key, "none"), []).append(
+                    result_acc["raw_metrics"].setdefault((key, "none"), []).append(
                         mean(ep_totals)
                     )
             else:
-                vals = token_by_episode.get(0, {}).get(src_key)
+                vals = additive_by_episode.get(0, {}).get(key)
                 if vals:
-                    result_acc["raw_metrics"].setdefault((dst_key, "none"), []).append(
+                    result_acc["raw_metrics"].setdefault((key, "none"), []).append(
                         mean(vals)
                     )
 

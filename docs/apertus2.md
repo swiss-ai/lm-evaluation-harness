@@ -145,10 +145,12 @@ Likelihood and multiple-choice tasks are not supported and raise.
 ## Per-sample info and metrics
 
 Responses carry `length_info`, saved in sample JSONL with `--log_samples`.
-Promotion copies numeric `generation_*`/`thinking_format_*` fields into benchmark
-metrics: average repeats per document, then documents providing that value.
-This runs without sample logging. Promoting length fields requires
-`--log_length_metrics`; `apertus2_*` strings stay sample-only.
+Promotion copies numeric `generation_*`/`thinking_format_*` fields and token counts
+(`input_tokens`, `response_length_tokens`, `thinking_length_tokens`, `total_tokens`) into
+benchmark metrics automatically. All length and token metrics sum across turns per
+conversation episode on multi-turn tasks (while 0/1 flags average per turn). Promoting
+word/char length fields (`response_length_{words,chars}`, `thinking_length_{words,chars}`)
+requires `--log_length_metrics`; `apertus2_*` strings stay sample-only.
 
 Handled failures remain in scoring with empty/partial answers; their integer
 flags become failure rates. Fatal errors abort before normal promotion and
@@ -175,7 +177,8 @@ result saving.
 | `generation_prompt_mismatch`                                   | Returned prompt IDs differ from native IDs; only when the server returns them                                                         |
 | `generation_unknown_output` / `generation_has_claim`           | Unknown output types (dropped) / claims (dropped unless `answer_frame=claim`)                                                         |
 | `generation_call_counter_reused`, `generation_unexpected_call` | Tool calls dropped: reused call counter, or calls without `tools` in the request                                                      |
-| `thinking_format_*`, `thinking_length_*`, `response_length_*`  | Parsed payloads, excluding controls, harness prefills/empty think and tool calls; thinking length only when `thinking_format_correct` |
+| `thinking_format_*`, `thinking_length_{words,chars}`, `response_length_{words,chars}` | Parsed payloads, excluding controls, harness prefills/empty think and tool calls; `thinking_length_*` is unconditional (includes truncated thinks and `0` when no thinking occurred) |
+| `input_tokens`, `response_length_tokens`, `thinking_length_tokens`, `total_tokens` | Native/server token counts (always promoted); `thinking_length_tokens` is unconditional (includes truncated thinks and `0` when no thinking occurred) |
 | `apertus2_prefill_mode`, `apertus2_output`, `apertus2_prompt`  | Strings: prefill mode, raw native output, prompt (or its hash)                                                                        |
 
 ## Limitations
