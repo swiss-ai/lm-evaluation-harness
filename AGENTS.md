@@ -21,6 +21,9 @@ upstream merges.
   will be used with repeat scoring (`--repeats` with `--repeat_scoring`, see
   [docs/repeated_sampling.md](docs/repeated_sampling.md)), and declare any new
   task dependencies under `[project.optional-dependencies]` in `pyproject.toml`.
+- **Target the `swiss-ai` fork for PRs:** push branches and open PRs against
+  `swiss-ai/lm-evaluation-harness` (not EleutherAI upstream; verify
+  `git remote -v` before pushing, as `origin` may point to EleutherAI).
 - **No secrets:** never commit or log API keys, tokens, or credentials.
 
 ### E2E smoke run for benchmark/task changes
